@@ -513,3 +513,5 @@ tool (
 )
 
 replace go.ate.dev/substrate => github.com/kagent-dev/substrate v1.0.0
+
+replace google.golang.org/adk/v2 => github.com/pboers1988/adk-go/v2 v2.6.0-planeo.2
