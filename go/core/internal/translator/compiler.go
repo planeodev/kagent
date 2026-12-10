@@ -70,13 +70,6 @@ type HarnessInput struct {
 	Harness      *HarnessConfiguration
 	Root         *AgentInput
 	OutputSchema *ResolvedOutputSchema
-	// Annotations are the runnable Agent's annotations laid over those of its
-	// referenced AgentTemplate. Inline TemplateConfiguration has no Source, so the
-	// Agent's own metadata cannot be read from the template.
-	Annotations map[string]string
-	// EgressGrants are the origins granted by the Agent's referenced
-	// EgressPolicies (spec.egressPolicyRefs).
-	EgressGrants []string
 }
 
 // AgentInput contains resolved Kubernetes inputs for one agent.
@@ -178,8 +171,6 @@ func (c *Compiler) compileConfiguration(ctx context.Context, agent *v1alpha3.Age
 		return nil, err
 	}
 	input.AgentName = agent.Name
-	input.Annotations = effectiveAnnotations(agent, template)
-	input.EgressGrants = CompileEgressPolicies(c.ctx, c.collections, agent.Namespace, agent.Spec.EgressPolicyRefs).Access.Destinations
 	image, err := harnessImage(harness, c.images)
 	if err != nil {
 		return nil, err
@@ -203,16 +194,6 @@ func (c *Compiler) compileConfiguration(ctx context.Context, agent *v1alpha3.Age
 	slices.Sort(result.SkillImages)
 	result.SkillImages = slices.Compact(result.SkillImages)
 	return result, nil
-}
-
-// effectiveAnnotations lays the Agent's annotations over its referenced AgentTemplate's.
-func effectiveAnnotations(agent *v1alpha3.Agent, template *TemplateConfiguration) map[string]string {
-	merged := map[string]string{}
-	if template.Source != nil {
-		maps.Copy(merged, template.Source.Annotations)
-	}
-	maps.Copy(merged, agent.Annotations)
-	return merged
 }
 
 func harnessType(harness *HarnessConfiguration) HarnessType {

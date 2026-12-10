@@ -10,8 +10,11 @@ import (
 	"github.com/kagent-dev/kagent/go/core/internal/translator"
 )
 
-// remoteAgentTimeout bounds one call to a peer Agent. A peer runs a full agent
-// loop, so the bound is generous; it matches the kagent 0.10 default.
+// remoteAgentTimeout bounds one call to a peer Agent, including its streamed
+// response (the Go ADK sets it as the HTTP client timeout). A peer runs a full
+// agent loop, so the bound is generous; it matches the kagent 0.10 default. It is
+// not configurable per binding so that subAgent.agentRef keeps upstream's shape
+// (kagent#2952); the SubAgentToolBinding.AgentRef field documents it.
 const remoteAgentTimeout = 30 * time.Minute
 
 // DedicatedRemoteAgents turns subAgent.agentRef bindings into ADK remote A2A

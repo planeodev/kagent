@@ -513,9 +513,11 @@ spec:
                                 AgentTemplate or Agent as a logical tool.
                               properties:
                                 agentRef:
-                                  description: AgentRef selects a Dedicated subagent
-                                    with its own Harness and Session, invoked over
-                                    A2A.
+                                  description: |-
+                                    AgentRef selects a Dedicated subagent with its own Harness and Session, invoked over A2A
+                                    through the controller's A2A gateway. The referenced Agent must be in the same namespace.
+                                    Each call is bounded by a fixed 30-minute timeout; a nested Dedicated call has its own
+                                    bound and cannot extend the outer call beyond it.
                                   properties:
                                     name:
                                       default: ""

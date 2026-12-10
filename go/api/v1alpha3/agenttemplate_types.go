@@ -85,7 +85,10 @@ type SubAgentToolBinding struct {
 	// +kubebuilder:validation:XValidation:rule="has(self.name) && self.name != ''",message="templateRef.name must not be empty"
 	// +optional
 	TemplateRef *corev1.LocalObjectReference `json:"templateRef,omitempty"`
-	// AgentRef selects a Dedicated subagent with its own Harness and Session, invoked over A2A.
+	// AgentRef selects a Dedicated subagent with its own Harness and Session, invoked over A2A
+	// through the controller's A2A gateway. The referenced Agent must be in the same namespace.
+	// Each call is bounded by a fixed 30-minute timeout; a nested Dedicated call has its own
+	// bound and cannot extend the outer call beyond it.
 	// +kubebuilder:validation:XValidation:rule="has(self.name) && self.name != ''",message="agentRef.name must not be empty"
 	// +optional
 	AgentRef *corev1.LocalObjectReference `json:"agentRef,omitempty"`
