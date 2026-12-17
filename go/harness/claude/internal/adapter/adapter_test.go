@@ -13,6 +13,7 @@ import (
 	"github.com/kagent-dev/kagent/go/api/agentplugin"
 	"github.com/kagent-dev/kagent/go/core/pkg/env"
 	"github.com/kagent-dev/kagent/go/harness/claude/config"
+	"github.com/kagent-dev/kagent/go/harness/claude/internal/delegate"
 	"github.com/kagent-dev/kagent/go/harness/runtime"
 	"github.com/kagent-dev/kagent/go/pkg/tracing"
 )
@@ -353,5 +354,65 @@ func TestLargeSystemPromptIsDeliveredThroughFile(t *testing.T) {
 	}
 	if slices.Contains(args, prompt) || slices.Contains(args, "--append-system-prompt") {
 		t.Fatal("system prompt is still passed inline")
+	}
+}
+
+func TestNewRegistersDelegateServerForPeers(t *testing.T) {
+	durableDir := filepath.Join(t.TempDir(), "data")
+	ephemeralDir := filepath.Join(t.TempDir(), "generated")
+	cfg := config.Production("claude-test", "help")
+	cfg.StrictVersion = false
+	cfg.ControlPlaneURL, cfg.Namespace, cfg.Peers = "http://kagent-controller.kagent:8083", "planeo", []string{"cluster-reader"}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := New(context.Background(), Input{ConfigJSON: raw, Workspace: filepath.Join(durableDir, "workspace"), DurableDir: durableDir, EphemeralDir: ephemeralDir, Environment: []string{"PATH=/bin"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runner.Close()
+	rawMCP, err := os.ReadFile(filepath.Join(ephemeralDir, "mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mcpConfig struct {
+		Servers map[string]config.MCPServer `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(rawMCP, &mcpConfig); err != nil {
+		t.Fatal(err)
+	}
+	server := mcpConfig.Servers[delegate.ServerName]
+	if !strings.HasPrefix(server.URL, "http://127.0.0.1:") || server.Headers["Authorization"] == "" {
+		t.Fatalf("delegate MCP server not registered on loopback with a token: %#v", server)
+	}
+}
+
+func TestNewOmitsDelegateServerWithoutPeers(t *testing.T) {
+	durableDir := filepath.Join(t.TempDir(), "data")
+	ephemeralDir := filepath.Join(t.TempDir(), "generated")
+	cfg := config.Production("claude-test", "help")
+	cfg.StrictVersion = false
+	raw, _ := json.Marshal(cfg)
+	runner, err := New(context.Background(), Input{ConfigJSON: raw, Workspace: filepath.Join(durableDir, "workspace"), DurableDir: durableDir, EphemeralDir: ephemeralDir, Environment: []string{"PATH=/bin"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runner.Close()
+	rawMCP, _ := os.ReadFile(filepath.Join(ephemeralDir, "mcp.json"))
+	if strings.Contains(string(rawMCP), delegate.ServerName) {
+		t.Fatalf("delegate server present without peers: %s", rawMCP)
+	}
+}
+
+func TestNewRejectsReservedDelegateServerName(t *testing.T) {
+	cfg := config.Production("claude-test", "help")
+	cfg.StrictVersion = false
+	cfg.ControlPlaneURL, cfg.Namespace, cfg.Peers = "http://cp:8083", "planeo", []string{"a"}
+	cfg.MCPServers = map[string]config.MCPServer{delegate.ServerName: {Type: "http", URL: "https://x/mcp"}}
+	raw, _ := json.Marshal(cfg)
+	durableDir := filepath.Join(t.TempDir(), "data")
+	if _, err := New(context.Background(), Input{ConfigJSON: raw, Workspace: filepath.Join(durableDir, "workspace"), DurableDir: durableDir, EphemeralDir: filepath.Join(t.TempDir(), "g")}); err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("New() error = %v, want reserved name", err)
 	}
 }

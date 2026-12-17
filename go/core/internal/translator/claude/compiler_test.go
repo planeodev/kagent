@@ -462,6 +462,48 @@ func TestCompileLocalSharedAgent(t *testing.T) {
 	}
 }
 
+func TestCompileDeclaredPeers(t *testing.T) {
+	modelSpec := v1alpha3.ModelConfigSpec{Provider: v1alpha3.ModelProviderAnthropic, Model: "claude-root", APIKeySecret: "model-auth", APIKeySecretKey: "api-key"}
+	for _, test := range []struct {
+		name      string
+		agent     string
+		template  string
+		want      []string
+		wantError string
+	}{
+		{name: "no declaration"},
+		{name: "agent annotation", agent: "cluster-reader", want: []string{"cluster-reader"}},
+		{name: "template annotation", template: "cluster-reader", want: []string{"cluster-reader"}},
+		{name: "undeclared-looking other namespace", agent: "kagent/cluster-reader", wantError: "same-namespace"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input, reader := testInput(t, modelSpec, map[string][]byte{"api-key": []byte("secret")})
+			input.AgentAnnotations = map[string]string{translator.AgentRefsAnnotation: test.agent}
+			input.Root.Template.Source.Annotations = map[string]string{translator.AgentRefsAnnotation: test.template}
+			revision, err := NewCompiler(krt.TestingDummyContext{}, reader, testRuntimeDefaults()).Compile(context.Background(), input)
+			if test.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantError) {
+					t.Fatalf("Compile() error = %v, want containing %q", err, test.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := claudeconfig.Parse(revision.ConfigJSON)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Version != claudeconfig.Version || !slices.Equal(cfg.Peers, test.want) {
+				t.Fatalf("version %d peers %v, want version %d peers %v", cfg.Version, cfg.Peers, claudeconfig.Version, test.want)
+			}
+			if len(test.want) != 0 && cfg.Namespace != "test" {
+				t.Fatalf("namespace = %q, want test", cfg.Namespace)
+			}
+		})
+	}
+}
+
 func TestCompileRejectsUnsupportedLocalAgentConfiguration(t *testing.T) {
 	modelSpec := v1alpha3.ModelConfigSpec{
 		Provider: v1alpha3.ModelProviderAnthropic, Model: "claude-root",

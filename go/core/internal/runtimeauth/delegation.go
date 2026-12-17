@@ -25,12 +25,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kagent-dev/kagent/go/api/v1alpha3"
+	"github.com/kagent-dev/kagent/go/core/internal/translator"
 	"github.com/kagent-dev/kagent/go/core/pkg/auth"
 )
 
 // AgentRefsAnnotation lists, comma-separated, the names of same-namespace Agents the annotated Agent (or every
 // Agent of the annotated AgentTemplate) may invoke over A2A.
-const AgentRefsAnnotation = "kagent.planeo.dev/agent-refs"
+const AgentRefsAnnotation = translator.AgentRefsAnnotation
 
 // DelegatedFromSessionClaim records, on a delegated principal, the actor Session that made the call.
 const DelegatedFromSessionClaim = "kagent.planeo.dev/delegated-from-session"

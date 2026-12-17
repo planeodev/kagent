@@ -43,6 +43,8 @@ type ProcessConfig struct {
 	MaxStderrBytes         int
 	InterruptGrace         time.Duration
 	ApprovalBroker         *ApprovalBroker
+	// Closers are released with the driver (the delegate MCP server).
+	Closers []io.Closer
 	// AwaitTelemetry holds each prompt until Claude Code telemetry has
 	// initialized.
 	AwaitTelemetry bool
@@ -435,10 +437,14 @@ func (d *ProcessDriver) consume(ctx context.Context, session *processSession, si
 
 // Close releases the ephemeral permission and hook listener.
 func (d *ProcessDriver) Close() error {
-	if d.config.ApprovalBroker != nil {
-		return d.config.ApprovalBroker.Close()
+	var err error
+	for _, closer := range d.config.Closers {
+		err = errors.Join(err, closer.Close())
 	}
-	return nil
+	if d.config.ApprovalBroker != nil {
+		err = errors.Join(err, d.config.ApprovalBroker.Close())
+	}
+	return err
 }
 
 // emitEvent translates a Claude event to a runtime event and emits it to the

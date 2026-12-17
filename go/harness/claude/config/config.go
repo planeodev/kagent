@@ -17,8 +17,15 @@ import (
 
 var agentNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
+// peerNamePattern is a DNS-1123 label: a Kubernetes Agent name, never "namespace/name".
+var peerNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
 const (
-	Version = 5
+	// Version 6 adds Namespace and Peers (the delegate tool, Planeo fork). Version 5
+	// documents stay readable: they carry no peers.
+	Version = 6
+	// MinVersion is the oldest config document this runtime still reads.
+	MinVersion = 5
 	// PinnedClaudeVersion is the Claude Code release the image installs. A bump
 	// must recheck the telemetry gate in the driver.
 	PinnedClaudeVersion                 = "2.1.285"
@@ -77,6 +84,13 @@ type Config struct {
 	Agents                map[string]Agent       `json:"agents,omitempty"`
 	SkillResources        *agentplugin.Resources `json:"skill_resources,omitempty"`
 	MCPServers            map[string]MCPServer   `json:"mcp_servers,omitempty"`
+	// Namespace is the Agent's namespace; peers are always addressed inside it.
+	Namespace string `json:"namespace,omitempty"`
+	// Peers are the same-namespace Agents this agent may call over A2A through the
+	// in-process delegate MCP server (list_peers, ask_agent). The compiler derives
+	// them from the kagent.planeo.dev/agent-refs annotation; the control plane
+	// authorizes each call again (runtimeauth/delegation.go).
+	Peers []string `json:"peers,omitempty"`
 	// RuntimeTelemetry carries the compiler-owned span identity and content
 	// capture policy. It is absent for standalone runs, which fall back to the
 	// environment for service identity and leave capture disabled.
@@ -144,8 +158,11 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("log_level must be debug, info, warn, or error")
 	}
-	if c.Version != Version {
-		return fmt.Errorf("unsupported config version %d (want %d)", c.Version, Version)
+	if c.Version < MinVersion || c.Version > Version {
+		return fmt.Errorf("unsupported config version %d (want %d..%d)", c.Version, MinVersion, Version)
+	}
+	if err := c.validatePeers(); err != nil {
+		return err
 	}
 	if strings.TrimSpace(c.ClaudeExecutable) == "" {
 		return fmt.Errorf("claude_executable is required")
@@ -185,6 +202,29 @@ func (c Config) Validate() error {
 				return fmt.Errorf("claude MCP server %q headers require non-empty names and values", name)
 			}
 		}
+	}
+	return nil
+}
+
+func (c Config) validatePeers() error {
+	if len(c.Peers) == 0 {
+		return nil
+	}
+	if c.Version < 6 {
+		return fmt.Errorf("peers require config version 6")
+	}
+	if strings.TrimSpace(c.Namespace) == "" || strings.TrimSpace(c.ControlPlaneURL) == "" {
+		return fmt.Errorf("peers require namespace and control_plane_url")
+	}
+	seen := make(map[string]struct{}, len(c.Peers))
+	for _, peer := range c.Peers {
+		if len(peer) > 63 || !peerNamePattern.MatchString(peer) {
+			return fmt.Errorf("peer %q must be a same-namespace Agent name", peer)
+		}
+		if _, dup := seen[peer]; dup {
+			return fmt.Errorf("duplicate peer %q", peer)
+		}
+		seen[peer] = struct{}{}
 	}
 	return nil
 }
