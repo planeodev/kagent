@@ -65,11 +65,13 @@ type resolvedTemplateBinding struct {
 // HarnessInput contains the Kubernetes inputs needed by a harness compiler.
 type HarnessInput struct {
 	// AgentName is the runnable identity, independent of inline or referenced inputs.
-	AgentName    string
-	Harness      *HarnessConfiguration
-	Root         *AgentInput
-	OutputSchema *ResolvedOutputSchema
-	Workspace    *configv1.GitWorkspaceConfig
+	AgentName string
+	// AgentAnnotations are the Agent's own annotations (the peer declaration may live there).
+	AgentAnnotations map[string]string
+	Harness          *HarnessConfiguration
+	Root             *AgentInput
+	OutputSchema     *ResolvedOutputSchema
+	Workspace        *configv1.GitWorkspaceConfig
 }
 
 // AgentInput contains resolved Kubernetes inputs for one agent.
@@ -171,6 +173,7 @@ func (c *Compiler) compileConfiguration(ctx context.Context, agent *v1alpha3.Age
 		return nil, err
 	}
 	input.Workspace = workspace
+	input.AgentAnnotations = maps.Clone(agent.GetAnnotations())
 	image, err := harnessImage(harness, c.images)
 	if err != nil {
 		return nil, err
