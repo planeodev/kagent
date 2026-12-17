@@ -177,3 +177,40 @@ func TestParseAcceptsConfigWithoutRuntimeTelemetry(t *testing.T) {
 		t.Fatal("capture is enabled without a telemetry section")
 	}
 }
+
+func TestVersionFiveStaysReadableAndCannotCarryPeers(t *testing.T) {
+	base := `"claude_executable":"claude","max_event_bytes":100,"max_stderr_bytes":100,"interrupt_grace_millis":100`
+	if _, err := Parse([]byte(`{"version":5,` + base + `}`)); err != nil {
+		t.Fatalf("version 5 document: %v", err)
+	}
+	if _, err := Parse([]byte(`{"version":7,` + base + `}`)); err == nil {
+		t.Fatal("version 7 accepted")
+	}
+	peers := `"control_plane_url":"http://kagent-controller.kagent:8083","namespace":"planeo","peers":["cluster-reader"],`
+	if _, err := Parse([]byte(`{"version":5,` + peers + base + `}`)); err == nil || !strings.Contains(err.Error(), "peers require config version 6") {
+		t.Fatalf("version 5 with peers: %v", err)
+	}
+	cfg, err := Parse([]byte(`{"version":6,` + peers + base + `}`))
+	if err != nil || cfg.Namespace != "planeo" || len(cfg.Peers) != 1 {
+		t.Fatalf("version 6 with peers: %#v, %v", cfg, err)
+	}
+}
+
+func TestConfigRejectsInvalidPeers(t *testing.T) {
+	base := Production("m", "p")
+	for name, mutate := range map[string]func(*Config){
+		"no namespace":     func(c *Config) { c.Namespace = "" },
+		"no control plane": func(c *Config) { c.ControlPlaneURL = "" },
+		"namespaced peer":  func(c *Config) { c.Peers = []string{"other/agent"} },
+		"duplicate":        func(c *Config) { c.Peers = []string{"a", "a"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := base
+			c.ControlPlaneURL, c.Namespace, c.Peers = "http://cp:8083", "ns", []string{"a"}
+			mutate(&c)
+			if err := c.Validate(); err == nil {
+				t.Fatal("Validate() accepted invalid peers")
+			}
+		})
+	}
+}
