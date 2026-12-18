@@ -139,7 +139,7 @@ func (s *Server) send(ctx context.Context, peer, message string) (string, error)
 	defer cancel()
 	client, err := a2aclient.NewFromEndpoints(ctx,
 		[]*a2atype.AgentInterface{a2atype.NewAgentInterface(s.Endpoint(peer), a2atype.TransportProtocolJSONRPC)},
-		a2aclient.WithJSONRPCTransport(s.cfg.HTTPClient),
+		a2aclient.WithJSONRPCTransport(withCredentialPlaceholder(s.cfg.HTTPClient)),
 		// The URL names the peer; a tenant derived from this agent's own request must not leak in.
 		a2aclient.WithConfig(a2aclient.Config{DisableTenantPropagation: true}))
 	if err != nil {
@@ -153,6 +153,30 @@ func (s *Server) send(ctx context.Context, peer, message string) (string, error)
 		return "", err
 	}
 	return replyText(result)
+}
+
+// credentialPlaceholder is the value the Substrate egress rule for the control-plane origin replaces with the
+// Actor JWT. Substrate replaces a header only when the request already carries it (HttpRuleEffects.replace_headers),
+// so a request without Authorization reaches the controller unauthenticated and is answered 401.
+const credentialPlaceholder = "Bearer placeholder"
+
+type placeholderTransport struct{ next http.RoundTripper }
+
+func (t placeholderTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", credentialPlaceholder)
+	return t.next.RoundTrip(r)
+}
+
+// withCredentialPlaceholder returns a copy of client whose requests carry the Authorization placeholder.
+func withCredentialPlaceholder(client *http.Client) *http.Client {
+	next := client.Transport
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	clone := *client
+	clone.Transport = placeholderTransport{next: next}
+	return &clone
 }
 
 // replyText extracts the peer's answer from a Message or a Task result.

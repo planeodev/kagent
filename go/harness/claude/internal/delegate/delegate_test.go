@@ -27,6 +27,7 @@ type seen struct {
 	mu      sync.Mutex
 	path    string
 	version string
+	auth    string
 }
 
 func startPeer(t *testing.T, reply func(*a2atype.SendMessageRequest) (a2atype.SendMessageResult, error)) (*httptest.Server, *seen) {
@@ -35,7 +36,7 @@ func startPeer(t *testing.T, reply func(*a2atype.SendMessageRequest) (a2atype.Se
 	rpc := a2asrv.NewJSONRPCHandler(stubPeer{reply: reply})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec.mu.Lock()
-		rec.path, rec.version = r.URL.Path, r.Header.Get(a2atype.SvcParamVersion)
+		rec.path, rec.version, rec.auth = r.URL.Path, r.Header.Get(a2atype.SvcParamVersion), r.Header.Get("Authorization")
 		rec.mu.Unlock()
 		rpc.ServeHTTP(w, r)
 	}))
@@ -118,6 +119,10 @@ func TestAskAgentSendsA2AAndReturnsReply(t *testing.T) {
 	defer rec.mu.Unlock()
 	if rec.path != "/agents/planeo/cluster-reader/" || rec.version != "1.0" {
 		t.Fatalf("request path %q, A2A-Version %q", rec.path, rec.version)
+	}
+	// Substrate swaps this placeholder for the Actor JWT only when the request carries it.
+	if rec.auth != "Bearer placeholder" {
+		t.Fatalf("peer request Authorization = %q, want the egress placeholder", rec.auth)
 	}
 }
 
