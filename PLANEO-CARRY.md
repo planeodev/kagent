@@ -38,6 +38,12 @@ on alpha17/v1.0.0, then D1, D2 on v1.0.2). F1, F2 and F3 reached `planeo/v1.0.2`
 (`1de6fa89`), so `planeo-v1.0.2.1` to `.3` all point at that merge: only `.3` is a state that existed as a commit.
 The first tag that matters operationally is therefore `planeo-v1.0.2.3` (`1de6fa89`), then `.4`, `.5`.
 
+### Earlier line `planeo/v1.0.1` (what planeo-infra pins today)
+
+Upstream base `v1.0.1`. F2, F1, F3 landed together through https://github.com/planeodev/kagent/pull/22 (merge `af68fecd`),
+so that line's head is **`planeo-v1.0.1.3`** (retro-assigned 2026-12-18, same F2, F1, F3 order). Image `planeo-v1.0.1-af68fec`.
+The older lines (`planeo/v1.0.0`, merge `8ce899f4`, https://github.com/planeodev/kagent/pull/21) are `planeo-v1.0.0.3` likewise.
+
 ### Non-versioned commits (CI / build metadata, no N)
 
 `91f21263`, `b5929621` (golang-adk image CI), `7c370d66` (claude-harness image CI), `8dd1ab0d` (publish on push only),
