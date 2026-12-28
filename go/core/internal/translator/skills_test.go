@@ -147,7 +147,7 @@ func TestCompilePrivateGitSkillAuthorization(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			harness := &v1alpha3.Harness{ObjectMeta: metav1.ObjectMeta{Name: "runtime", Namespace: "test"}, Spec: v1alpha3.HarnessSpec{
 				Kagent:    &v1alpha3.KagentHarness{},
-				Substrate: v1alpha3.RuntimeSubstratePolicy{WorkerPoolRef: corev1.LocalObjectReference{Name: "default"}, SnapshotPolicy: v1alpha3.RuntimeSnapshotPolicy{Location: "snapshots"}},
+				Substrate: v1alpha3.RuntimeSubstratePolicy{WorkerPoolRef: v1alpha3.WorkerPoolReference{Name: "default"}, SnapshotPolicy: v1alpha3.RuntimeSnapshotPolicy{Location: "snapshots"}},
 			}}
 			repository := "https://github.com/acme/skills"
 			if test.repository != "" {
@@ -158,7 +158,7 @@ func TestCompilePrivateGitSkillAuthorization(t *testing.T) {
 				key = test.key
 			}
 			template := &v1alpha3.AgentTemplate{ObjectMeta: metav1.ObjectMeta{Name: "skills", Namespace: "test"}, Spec: v1alpha3.AgentTemplateSpec{
-				ModelConfig: &v1alpha3.ObjectReference{Name: modelConfig().Name}, SystemPrompt: "help",
+				ModelConfig: &v1alpha3.ModelConfigReference{Name: modelConfig().Name}, SystemPrompt: "help",
 				Skills: []v1alpha3.AgentTemplateSkill{{Name: "review", Source: v1alpha3.ArtifactSource{Git: &v1alpha3.GitArtifact{
 					URL: repository, Commit: strings.Repeat("a", 40), AuthorizationFrom: &v1alpha3.SecretKeyReference{Name: "skills-auth", Key: key},
 				}}}},
