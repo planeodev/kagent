@@ -33,7 +33,7 @@ services:
       context: ./go
       dockerfile: Dockerfile
       args:
-        BUILD_PACKAGE: core/cmd/controller/main.go
+        BUILD_PACKAGE: ./core/cmd/controller
         VERSION: v1.1.1 # == the upstream release; see golang-adk above
         LDFLAGS: -X github.com/kagent-dev/kagent/go/core/internal/version.Version=v1.1.1
   # The Claude HARNESS image — needed while the fork carries kagent-dev/kagent#3099 (private Git skills): the
