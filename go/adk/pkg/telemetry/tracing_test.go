@@ -316,6 +316,67 @@ func TestADKToolCallAndStreamSchema(t *testing.T) {
 	})
 }
 
+// Planeo carry F5: stock adk-go v2.9.0 silently drops gen_ai.input.messages once
+// the conversation passes its 60 KiB attribute cap, so a judge or a trace review
+// of a long conversation sees nothing. The carried fork (go.mod replace,
+// PLANEO-CARRY.md) trims the oversized payload instead and marks it truncated.
+// This test fails on the stock module (the attribute is absent).
+func TestADKOversizedInputIsTrimmedNotDropped(t *testing.T) {
+	t.Run("Given a tool result over the attribute cap, when ADK invokes the model again, assert that the input messages are recorded and marked truncated", func(t *testing.T) {
+		if rerunInFreshProcess(t) {
+			return
+		}
+		collector := initWithCollector(t, true)
+		huge := strings.Repeat("0123456789abcdef", 8*1024) // 128 KiB
+		add, err := functiontool.New(functiontool.Config{Name: "add", Description: "Adds two numbers."},
+			func(_ agent.Context, args addArgs) (map[string]any, error) {
+				return map[string]any{"sum": args.A + args.B, "log": huge}, nil
+			})
+		require.NoError(t, err)
+		root, err := llmagent.New(llmagent.Config{Name: "capture_test", Model: toolModel{}, Tools: []tool.Tool{add}})
+		require.NoError(t, err)
+		collector.run(t, root, agent.RunConfig{})
+
+		var modelSpans []*tracepb.Span
+		for _, span := range collector.spans {
+			if strings.HasPrefix(span.Name, "generate_content") {
+				modelSpans = append(modelSpans, span)
+			}
+		}
+		require.Len(t, modelSpans, 2)
+		input := spanAttribute(modelSpans[1], "gen_ai.input.messages")
+		require.NotNil(t, input, "the oversized input messages were dropped instead of trimmed (stock adk-go, not the carried fork)")
+		messages := input.GetArrayValue().GetValues()
+		require.GreaterOrEqual(t, len(messages), 3, "every turn is kept: the question, the tool call and the tool result")
+		require.True(t, anyBoolTrue(input, "truncated"), "the trimmed payload must say so")
+		encoded, err := protojson.Marshal(input)
+		require.NoError(t, err)
+		require.Less(t, len(encoded), len(huge), "the recorded attribute is smaller than the tool result")
+		require.Contains(t, string(encoded), "What is 2+2?", "the question is recorded whole")
+	})
+}
+
+// anyBoolTrue reports whether a key/value pair named key holds true anywhere in v.
+func anyBoolTrue(v *commonpb.AnyValue, key string) bool {
+	if v == nil {
+		return false
+	}
+	for _, item := range v.GetArrayValue().GetValues() {
+		if anyBoolTrue(item, key) {
+			return true
+		}
+	}
+	for _, kv := range v.GetKvlistValue().GetValues() {
+		if kv.Key == key && kv.Value.GetBoolValue() {
+			return true
+		}
+		if anyBoolTrue(kv.Value, key) {
+			return true
+		}
+	}
+	return false
+}
+
 // rerunInFreshProcess runs t again in a child process and reports whether the
 // caller is the parent. ADK caches capture mode on its first call, so each
 // scenario needs a fresh process, just like a newly started managed runtime.
