@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/kagent-dev/kagent/go/core/pkg/agentplugins"
 	"github.com/kagent-dev/kagent/go/core/pkg/env"
 	"github.com/kagent-dev/kagent/go/harness/claude/config"
+	"github.com/kagent-dev/kagent/go/harness/claude/internal/delegate"
 	"github.com/kagent-dev/kagent/go/harness/claude/internal/driver"
 	"github.com/kagent-dev/kagent/go/harness/internal/utils"
 	otel "github.com/kagent-dev/kagent/go/pkg/telemetry"
@@ -66,6 +68,7 @@ func New(ctx context.Context, input Input) (*driver.ProcessDriver, error) {
 		}
 	}
 	var pluginDirs []string
+	var ensureSkills func(context.Context) error
 	if cfg.SkillResources != nil {
 		skillsDir := config.SkillsRoot(input.DurableDir)
 		if err := utils.EnsurePrivateDir(skillsDir); err != nil {
@@ -80,10 +83,13 @@ func New(ctx context.Context, input Input) (*driver.ProcessDriver, error) {
 		}
 		// --setting-sources disables project skill discovery, including --add-dir.
 		// Load compiler-selected skills explicitly without enabling workspace settings.
+		// Each Claude process loads this directory when it starts, so skills
+		// installed by EnsureSkills before a turn are discovered.
 		if err := utils.ReplacePrivateFile(filepath.Join(skillRoot, ".claude-plugin", "plugin.json"), []byte(`{"name":"kagent-skills","skills":"./.claude/skills/"}`)); err != nil {
 			return nil, fmt.Errorf("materialize Claude skill plugin: %w", err)
 		}
 		pluginDirs = append([]string{skillRoot}, materialized.ClaudeFormatPluginRoots()...)
+		ensureSkills = materialized.EnsureSkills
 	}
 	environment := setEnvironment(input.Environment, config.ClaudeConfigDirEnvName, claudeDir)
 	// Pair with --add-dir to load repository instructions while keeping project
@@ -141,15 +147,31 @@ func New(ctx context.Context, input Input) (*driver.ProcessDriver, error) {
 	mcpServers[approvalMCPServerName] = config.MCPServer{
 		Type: "http", URL: approvalBroker.URL(), Headers: approvalBroker.Headers(),
 	}
+	var closers []io.Closer
+	if len(cfg.Peers) != 0 {
+		if _, exists := cfg.MCPServers[delegate.ServerName]; exists {
+			_ = approvalBroker.Close()
+			return nil, fmt.Errorf("Claude MCP server name %q is reserved for peer delegation", delegate.ServerName)
+		}
+		delegation, err := delegate.New(delegate.Config{ControlPlaneURL: cfg.ControlPlaneURL, Namespace: cfg.Namespace, Peers: cfg.Peers})
+		if err != nil {
+			_ = approvalBroker.Close()
+			return nil, fmt.Errorf("start Claude delegate server: %w", err)
+		}
+		closers = append(closers, delegation)
+		mcpServers[delegate.ServerName] = config.MCPServer{Type: "http", URL: delegation.URL(), Headers: delegation.Headers()}
+	}
 	cfg.MCPServers = mcpServers
 	mcpJSON, err := cfg.MCPConfigJSON()
 	if err != nil {
 		_ = approvalBroker.Close()
+		closeAll(closers)
 		return nil, err
 	}
 	mcpConfigPath := filepath.Join(input.EphemeralDir, "mcp.json")
 	if err := utils.ReplacePrivateFile(mcpConfigPath, mcpJSON); err != nil {
 		_ = approvalBroker.Close()
+		closeAll(closers)
 		return nil, fmt.Errorf("materialize Claude MCP configuration: %w", err)
 	}
 
@@ -157,11 +179,18 @@ func New(ctx context.Context, input Input) (*driver.ProcessDriver, error) {
 		Executable: cfg.ClaudeExecutable, ExpectedVersion: cfg.ExpectedClaudeVersion,
 		StrictVersion: cfg.StrictVersion, Workspace: input.Workspace, Model: cfg.Model,
 		AppendSystemPromptFile: systemPromptPath, AgentsJSON: agentsJSON, MCPConfigPath: mcpConfigPath,
-		SettingsPath: settingsPath, PermissionPromptTool: permissionPromptTool, ApprovalBroker: approvalBroker,
+		SettingsPath: settingsPath, PermissionPromptTool: permissionPromptTool, ApprovalBroker: approvalBroker, Closers: closers,
 		PluginDirs: pluginDirs, Environment: environment,
 		MaxEventBytes: cfg.MaxEventBytes, MaxStderrBytes: cfg.MaxStderrBytes,
 		InterruptGrace: cfg.InterruptGrace(), AwaitTelemetry: awaitTelemetry,
+		EnsureSkills: ensureSkills,
 	}), nil
+}
+
+func closeAll(closers []io.Closer) {
+	for _, closer := range closers {
+		_ = closer.Close()
+	}
 }
 
 func approvalServerNames(servers map[string]config.MCPServer) (protected []string) {
