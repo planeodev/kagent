@@ -83,10 +83,13 @@ func (ADKAgentMode) EnumDescriptor() ([]byte, []int) {
 // It is private runtime input, serialized with ProtoJSON in config.json.
 // Process settings are separate from the recursive agent definition.
 type ADKConfig struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Runtime       *ADKRuntimeConfig      `protobuf:"bytes,1,opt,name=runtime,proto3" json:"runtime,omitempty"`
-	Agent         *ADKAgentConfig        `protobuf:"bytes,2,opt,name=agent,proto3" json:"agent,omitempty"`
-	Workspace     *GitWorkspaceConfig    `protobuf:"bytes,3,opt,name=workspace,proto3" json:"workspace,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Runtime *ADKRuntimeConfig      `protobuf:"bytes,1,opt,name=runtime,proto3" json:"runtime,omitempty"`
+	Agent   *ADKAgentConfig        `protobuf:"bytes,2,opt,name=agent,proto3" json:"agent,omitempty"`
+	// workspace lists the repositories prepared under /data/workspace. One entry
+	// without dir is checked out at the workspace root (the v1.1.1 layout, wire
+	// compatible); several entries each carry a dir.
+	Workspace     []*GitWorkspaceConfig `protobuf:"bytes,3,rep,name=workspace,proto3" json:"workspace,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -135,7 +138,7 @@ func (x *ADKConfig) GetAgent() *ADKAgentConfig {
 	return nil
 }
 
-func (x *ADKConfig) GetWorkspace() *GitWorkspaceConfig {
+func (x *ADKConfig) GetWorkspace() []*GitWorkspaceConfig {
 	if x != nil {
 		return x.Workspace
 	}
@@ -3011,7 +3014,7 @@ func (x *ADKRuntimeConfig) GetBuiltinTools() *BuiltinToolsConfig {
 	return nil
 }
 
-// GitWorkspaceConfig initializes a private repository before golden readiness.
+// GitWorkspaceConfig initializes one repository before golden readiness.
 // It contains no credentials. Authorization is an inert header replaced by the
 // golden actor's egress gateway. Restored instances reuse the saved checkout.
 type GitWorkspaceConfig struct {
@@ -3019,6 +3022,11 @@ type GitWorkspaceConfig struct {
 	Url           string                 `protobuf:"bytes,1,opt,name=url,proto3" json:"url,omitempty"`
 	Ref           string                 `protobuf:"bytes,2,opt,name=ref,proto3" json:"ref,omitempty"`
 	Authorization bool                   `protobuf:"varint,3,opt,name=authorization,proto3" json:"authorization,omitempty"`
+	// dir is the clean relative path under /data/workspace that receives this
+	// repository. Empty means the workspace root and is only valid for a single
+	// repository. Uniqueness and non-overlap across entries are checked by the
+	// workspace package (they span messages).
+	Dir           string `protobuf:"bytes,4,opt,name=dir,proto3" json:"dir,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3074,15 +3082,22 @@ func (x *GitWorkspaceConfig) GetAuthorization() bool {
 	return false
 }
 
+func (x *GitWorkspaceConfig) GetDir() string {
+	if x != nil {
+		return x.Dir
+	}
+	return ""
+}
+
 var File_kagent_config_v1_adk_proto protoreflect.FileDescriptor
 
 const file_kagent_config_v1_adk_proto_rawDesc = "" +
 	"\n" +
-	"\x1akagent/config/v1/adk.proto\x12\x10kagent.config.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1dkagent/config/v1/config.proto\"\xc5\x01\n" +
+	"\x1akagent/config/v1/adk.proto\x12\x10kagent.config.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1dkagent/config/v1/config.proto\"\xcf\x01\n" +
 	"\tADKConfig\x12<\n" +
 	"\aruntime\x18\x01 \x01(\v2\".kagent.config.v1.ADKRuntimeConfigR\aruntime\x126\n" +
-	"\x05agent\x18\x02 \x01(\v2 .kagent.config.v1.ADKAgentConfigR\x05agent\x12B\n" +
-	"\tworkspace\x18\x03 \x01(\v2$.kagent.config.v1.GitWorkspaceConfigR\tworkspace\"\xc9\a\n" +
+	"\x05agent\x18\x02 \x01(\v2 .kagent.config.v1.ADKAgentConfigR\x05agent\x12L\n" +
+	"\tworkspace\x18\x03 \x03(\v2$.kagent.config.v1.GitWorkspaceConfigB\b\xbaH\x05\x92\x01\x02\x10\bR\tworkspace\"\xc9\a\n" +
 	"\x0eADKAgentConfig\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x126\n" +
 	"\x05model\x18\x02 \x01(\v2 .kagent.config.v1.ADKModelConfigR\x05model\x12 \n" +
@@ -3414,11 +3429,12 @@ const file_kagent_config_v1_adk_proto_rawDesc = "" +
 	"\"runtime.telemetry.service_identity\x12bruntime telemetry resource_attributes must not override compiled service.name or service.namespace\x1ac!('service.name' in this.resource_attributes) && !('service.namespace' in this.resource_attributes)R\ttelemetry\x12I\n" +
 	"\rbuiltin_tools\x18\v \x01(\v2$.kagent.config.v1.BuiltinToolsConfigR\fbuiltinToolsB\a\n" +
 	"\x05_portB\x15\n" +
-	"\x13_max_content_length\"\x9f\x01\n" +
+	"\x13_max_content_length\"\xfc\x01\n" +
 	"\x12GitWorkspaceConfig\x12&\n" +
 	"\x03url\x18\x01 \x01(\tB\x14\xbaH\x11r\x0f\x10\x01\x18\x80\x10:\bhttps://R\x03url\x12;\n" +
 	"\x03ref\x18\x02 \x01(\tB)\xbaH&r$\x10\x01\x18\x80\x022\x1d^[A-Za-z0-9][A-Za-z0-9._/-]*$R\x03ref\x12$\n" +
-	"\rauthorization\x18\x03 \x01(\bR\rauthorization*f\n" +
+	"\rauthorization\x18\x03 \x01(\bR\rauthorization\x12[\n" +
+	"\x03dir\x18\x04 \x01(\tBI\xbaHFrD\x18\x80\x022?^$|^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$R\x03dir*f\n" +
 	"\fADKAgentMode\x12\x1e\n" +
 	"\x1aADK_AGENT_MODE_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16ADK_AGENT_MODE_HANDOFF\x10\x01\x12\x1a\n" +

@@ -35,10 +35,16 @@ const (
 	durableDataMount            = "/data"
 	// Matches EnvVar.value's maxLength in Substrate's ateapi.proto.
 	maxEnvironmentValueRunes = 32768
-	// Allow bootstrap and harness startup around checkout. The deployment's
-	// actor workflow deadline must also allow image download and boot time.
-	workspaceWakeupTimeoutSeconds = int32((workspace.StartupTimeout + time.Minute) / time.Second)
 )
+
+// workspaceWakeupTimeoutSeconds allows bootstrap and harness startup around the
+// checkout of n repositories (workspace.StartupBudget(n) plus a minute; 240s for
+// one repository, as in v1.1.1; Substrate accepts at most 3600). The
+// deployment's actor workflow deadline must also allow image download and boot
+// time.
+func workspaceWakeupTimeoutSeconds(repositories int) int32 {
+	return int32((workspace.StartupBudget(repositories) + time.Minute) / time.Second)
+}
 
 const egressTrustVolume = "egress-trust"
 const egressTrustMount = "/run/kagent/egress"
@@ -169,7 +175,7 @@ func ActorTemplateForRevision(spec *translator.Revision, revisionID translator.R
 	}
 	template.Containers[0].SecurityContext = securityContext
 	if spec.GoldenAccess != nil {
-		template.Containers[0].WakeupProbe.TimeoutSeconds = workspaceWakeupTimeoutSeconds
+		template.Containers[0].WakeupProbe.TimeoutSeconds = workspaceWakeupTimeoutSeconds(spec.WorkspaceRepositories)
 	}
 	if len(template.Volumes) > 32 || len(template.Containers[0].VolumeMounts) > 32 {
 		return nil, fmt.Errorf("runtime revision has %d volumes and %d container mounts; Substrate supports at most 32 volumes and 32 mounts per container", len(template.Volumes), len(template.Containers[0].VolumeMounts))

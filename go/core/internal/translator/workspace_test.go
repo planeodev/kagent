@@ -5,6 +5,7 @@ package translator_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -77,10 +78,16 @@ func TestWorkspaceSelectionAndPreparationAccess(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, original, agent)
 					var compiled struct {
-						Workspace *configv1.GitWorkspaceConfig `json:"workspace"`
+						Workspace []*configv1.GitWorkspaceConfig `json:"workspace"`
 					}
 					require.NoError(t, json.Unmarshal(result.ConfigJSON, &compiled))
-					require.Equal(t, wantURL, compiled.Workspace.GetUrl())
+					if wantURL == "" {
+						require.Empty(t, compiled.Workspace)
+					} else {
+						require.Len(t, compiled.Workspace, 1)
+						require.Equal(t, wantURL, compiled.Workspace[0].GetUrl())
+						require.Empty(t, compiled.Workspace[0].GetDir(), "one repository without dir is the v1.1.1 layout")
+					}
 					require.NotContains(t, result.EgressDestinations, "https://github.com:443")
 					for _, credential := range result.Credentials {
 						require.NotEqual(t, "https://github.com:443", credential.Origin)
@@ -116,11 +123,11 @@ func TestWorkspaceSelectionAndPreparationAccess(t *testing.T) {
 					require.Equal(t, []string{bootstrap.Audience}, audiences)
 					require.EqualValues(t, 240, actor.Containers[0].WakeupProbe.TimeoutSeconds)
 					if selection == "public" {
-						require.False(t, compiled.Workspace.Authorization)
+						require.False(t, compiled.Workspace[0].Authorization)
 						require.Empty(t, result.GoldenAccess.Credentials)
 						require.Equal(t, []string{"https://git.example.com:443"}, result.GoldenAccess.Destinations)
 					} else {
-						require.True(t, compiled.Workspace.Authorization)
+						require.True(t, compiled.Workspace[0].Authorization)
 						require.Equal(t, "ate-secret://k8s.io/default/test/git/authorization", result.GoldenAccess.Credentials[0].URI)
 					}
 				})
@@ -167,13 +174,13 @@ func TestAgentsChooseRepositoriesIndependentlyOfTemplate(t *testing.T) {
 		result, err := compiler.CompileAgent(t.Context(), agent)
 		require.NoError(t, err)
 		var compiled struct {
-			Workspace *configv1.GitWorkspaceConfig `json:"workspace"`
+			Workspace []*configv1.GitWorkspaceConfig `json:"workspace"`
 			Agent     *configv1.ADKAgentConfig     `json:"agent"`
 		}
 		require.NoError(t, json.Unmarshal(result.ConfigJSON, &compiled))
-		require.Equal(t, agent.Spec.Workspace.Repositories[0].URL, compiled.Workspace.Url)
-		require.Equal(t, agent.Spec.Workspace.Repositories[0].Ref, compiled.Workspace.Ref)
-		require.Equal(t, agent.Spec.Workspace.Repositories[0].CredentialRef != nil, compiled.Workspace.Authorization)
+		require.Equal(t, agent.Spec.Workspace.Repositories[0].URL, compiled.Workspace[0].Url)
+		require.Equal(t, agent.Spec.Workspace.Repositories[0].Ref, compiled.Workspace[0].Ref)
+		require.Equal(t, agent.Spec.Workspace.Repositories[0].CredentialRef != nil, compiled.Workspace[0].Authorization)
 		require.Len(t, compiled.Agent.SubAgents, 1, "shared subagents use the root Agent's workspace")
 	}
 	require.Equal(t, original, template)
@@ -185,9 +192,14 @@ func TestWorkspaceRejectsUnsupportedAndMissingInputs(t *testing.T) {
 		mutate func(*v1alpha3.Agent, *v1alpha3.Harness, *corev1.Secret)
 		want   string
 	}{
-		{"multiple repositories", func(a *v1alpha3.Agent, _ *v1alpha3.Harness, _ *corev1.Secret) {
+		{"two repositories without dir", func(a *v1alpha3.Agent, _ *v1alpha3.Harness, _ *corev1.Secret) {
 			a.Spec.Workspace.Repositories = append(a.Spec.Workspace.Repositories, v1alpha3.GitWorkspaceSource{URL: "https://github.com/org/other.git", Ref: "main"})
-		}, "at most one repository"},
+		}, "dir is required"},
+		{"too many repositories", func(a *v1alpha3.Agent, _ *v1alpha3.Harness, _ *corev1.Secret) {
+			for i := range 8 {
+				a.Spec.Workspace.Repositories = append(a.Spec.Workspace.Repositories, v1alpha3.GitWorkspaceSource{URL: "https://github.com/org/other.git", Ref: "main", Dir: fmt.Sprintf("r%d", i)})
+			}
+		}, "at most 8 repositories"},
 		{"missing credential", func(_ *v1alpha3.Agent, _ *v1alpha3.Harness, s *corev1.Secret) { s.Data = nil }, "missing or empty"},
 		{"optional credential", func(a *v1alpha3.Agent, _ *v1alpha3.Harness, _ *corev1.Secret) {
 			a.Spec.Workspace.Repositories[0].CredentialRef.Optional = new(true)
@@ -210,7 +222,7 @@ func TestWorkspaceRejectsUnsupportedAndMissingInputs(t *testing.T) {
 }
 
 func TestWorkspaceCredentialProvider(t *testing.T) {
-	compile := func(t *testing.T, namespace string, source v1alpha3.GitWorkspaceSource) (*configv1.GitWorkspaceConfig, egress.Access, error) {
+	compile := func(t *testing.T, namespace string, source v1alpha3.GitWorkspaceSource) ([]*configv1.GitWorkspaceConfig, egress.Access, error) {
 		t.Helper()
 		secrets := krttest.GetMockCollection[*corev1.Secret](krttest.NewMock(t, []any{
 			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "git", Namespace: namespace}, Data: map[string][]byte{"authorization": []byte("Bearer private-token")}},
@@ -225,7 +237,7 @@ func TestWorkspaceCredentialProvider(t *testing.T) {
 		t.Run("Given a workspace in "+namespace+", when it names a provider, assert that preparation fetches the credential under that namespace", func(t *testing.T) {
 			config, access, err := compile(t, namespace, repository("github-app.example.com", "my-org/token"))
 			require.NoError(t, err)
-			require.True(t, config.Authorization)
+			require.True(t, config[0].Authorization)
 			require.Equal(t, []egress.Credential{{Origin: "https://github.com:443", Header: "authorization", URI: "ate-secret://github-app.example.com/" + namespace + "/my-org/token"}}, access.Credentials)
 		})
 	}

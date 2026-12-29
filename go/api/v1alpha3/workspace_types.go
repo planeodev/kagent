@@ -9,10 +9,16 @@ import corev1 "k8s.io/api/core/v1"
 // An empty object selects an empty workspace.
 type WorkspaceSpec struct {
 	// Repositories selects the Git repositories to check out during preparation.
-	// Currently, at most one repository is supported. It is checked out directly
-	// into /data/workspace. An empty list leaves the workspace empty.
+	// One repository without a dir is checked out directly into /data/workspace.
+	// With several repositories each one sets a dir and is checked out into
+	// /data/workspace/<dir>; the dirs must be unique and none may contain
+	// another. At most 8 repositories are supported. An empty list leaves the
+	// workspace empty. The cap is workspace.MaxRepositories in go/pkg/workspace.
 	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=1
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:XValidation:rule="self.size() <= 1 || self.all(r, has(r.dir))",message="dir is required on every repository when more than one repository is configured"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, !has(a.dir) || self.filter(b, has(b.dir) && b.dir == a.dir).size() == 1)",message="repository dirs must be unique"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, !has(a.dir) || self.all(b, !has(b.dir) || !b.dir.startsWith(a.dir + '/')))",message="a repository dir must not be inside another repository's dir"
 	// +optional
 	Repositories []GitWorkspaceSource `json:"repositories,omitempty"`
 }
@@ -34,6 +40,16 @@ type GitWorkspaceSource struct {
 	// +kubebuilder:validation:MaxLength=256
 	// +required
 	Ref string `json:"ref"`
+	// Dir is the relative path below /data/workspace that receives this
+	// repository (for example "services/api"). Omit it for a single repository to
+	// keep the v1.1.1 layout (the repository is the workspace root); it is required
+	// on every repository when there is more than one. It must be a clean relative
+	// path: no leading or trailing "/", no "." or ".." segment, no segment that
+	// starts with ".", no backslash.
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$`
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	Dir string `json:"dir,omitempty"`
 	// CredentialRef selects a same-namespace Secret key containing the complete
 	// Git HTTPS Authorization value. Only golden preparation receives this grant.
 	// +kubebuilder:validation:XValidation:rule="has(self.name) && self.name != '' && self.key != '' && (!has(self.optional) || !self.optional)",message="credentialRef requires a Secret name and key and cannot be optional"

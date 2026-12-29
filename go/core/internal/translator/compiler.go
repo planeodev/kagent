@@ -71,7 +71,7 @@ type HarnessInput struct {
 	Harness          *HarnessConfiguration
 	Root             *AgentInput
 	OutputSchema     *ResolvedOutputSchema
-	Workspace        *configv1.GitWorkspaceConfig
+	Workspace        []*configv1.GitWorkspaceConfig
 }
 
 // AgentInput contains resolved Kubernetes inputs for one agent.
@@ -189,8 +189,9 @@ func (c *Compiler) compileConfiguration(ctx context.Context, agent *v1alpha3.Age
 	result.WorkerPoolName, result.WorkerPoolNamespace = workerPool.Name, workerPool.Namespace
 	result.AgentName = agent.Name
 	result.HarnessType = harnessType(harness)
-	if workspace != nil {
+	if len(workspace) > 0 {
 		result.GoldenAccess = &goldenAccess
+		result.WorkspaceRepositories = len(workspace)
 	}
 	result.Image = image
 	result.CPU, result.Memory = harnessLimits(harness, c.settings)

@@ -5,6 +5,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,14 +23,31 @@ import (
 	"unicode"
 
 	"buf.build/go/protovalidate"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	configv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/config/v1"
 	"github.com/kagent-dev/kagent/go/pkg/logging"
 )
 
-// StartupTimeout bounds checkout and fits inside the platform wakeup probe.
+// StartupTimeout bounds the checkout of ONE repository. Preparing N repositories
+// is bounded by StartupBudget(N), which is N per-repository budgets: every
+// repository gets its own full StartupTimeout (a large first clone cannot starve
+// a later one) and the whole preparation is cut off at the sum. One repository
+// without a dir keeps the single three-minute budget of v1.1.1.
 const StartupTimeout = 3 * time.Minute
+
+// MaxRepositories is the most repositories one workspace may select. The CRD
+// schema (spec.workspace.repositories maxItems) and the compiled-config
+// protobuf validation (adk.proto) repeat this literal because markers cannot
+// reference a constant; the tests keep the three in step.
+const MaxRepositories = 8
+
+// StartupBudget is the time allowed to prepare n repositories: n times
+// StartupTimeout. The platform wakeup probe is derived from it.
+func StartupBudget(n int) time.Duration {
+	return time.Duration(max(n, 1)) * StartupTimeout
+}
 
 const stateDirectory = ".kagent-workspace"
 
@@ -37,19 +55,85 @@ var commitPattern = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 var diagnosticURLPattern = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s]+`)
 
-type receipt struct {
-	Version int    `json:"version"`
-	Input   string `json:"input"`
-	Commit  string `json:"commit"`
+// receiptRepository records one prepared repository. The receipt is written
+// outside the checkout and never contains a credential.
+type receiptRepository struct {
+	URL    string `json:"url"`
+	Ref    string `json:"ref"`
+	Commit string `json:"commit"`
+	Dir    string `json:"dir"`
 }
+
+// receipt is /data/.kagent-workspace/complete.json (and prepared.json while
+// unfinished). Version 1 (kagent v1.1.1) holds one commit for the workspace
+// root; version 2 lists every repository. Version 1 is still read, so a
+// workspace prepared by v1.1.1 is never fetched again after an upgrade.
+type receipt struct {
+	Version      int                 `json:"version"`
+	Input        string              `json:"input"`
+	Commit       string              `json:"commit,omitempty"`
+	Repositories []receiptRepository `json:"repositories,omitempty"`
+}
+
+const maxReceiptBytes = 64 << 10
 
 // Path is the repository root shared by a runtime and its subagents.
 func Path(dataDir string) string { return filepath.Join(dataDir, "workspace") }
 
-// Validate checks source syntax without contacting Git or reading credentials.
-func Validate(config *configv1.GitWorkspaceConfig) error {
-	if config == nil {
+// ValidateDir checks one repository directory: a clean relative path below the
+// workspace root. Empty is valid here (the root) and is constrained by Validate.
+func ValidateDir(dir string) error {
+	if dir == "" {
 		return nil
+	}
+	if len(dir) > 256 || !dirPattern.MatchString(dir) {
+		return fmt.Errorf("workspace dir %q must be a clean relative path (letters, digits, '.', '_', '-' per segment separated by '/'; no absolute path, '..', '.', trailing '/' or backslash; no segment may start with '.')", dir)
+	}
+	return nil
+}
+
+var dirPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$`)
+
+// Validate checks the repository list without contacting Git or reading
+// credentials: each source, then the rules that span entries. One repository
+// may omit dir (it is checked out at the workspace root, as in v1.1.1); with
+// several repositories every dir is required, unique, and no dir may equal or
+// contain another (a checkout would otherwise overwrite or nest in another).
+func Validate(configs []*configv1.GitWorkspaceConfig) error {
+	if len(configs) > MaxRepositories {
+		return fmt.Errorf("workspace supports at most %d repositories", MaxRepositories)
+	}
+	for i, config := range configs {
+		if config == nil {
+			return fmt.Errorf("workspace repository %d is empty", i)
+		}
+		if err := ValidateSource(config); err != nil {
+			return err
+		}
+		if len(configs) > 1 && config.Dir == "" {
+			return fmt.Errorf("workspace repositories[%d].dir is required when more than one repository is configured", i)
+		}
+	}
+	for i, a := range configs {
+		for _, b := range configs[:i] {
+			switch {
+			case a.Dir == b.Dir:
+				return fmt.Errorf("workspace dir %q is used by more than one repository", a.Dir)
+			case strings.HasPrefix(a.Dir, b.Dir+"/"):
+				return fmt.Errorf("workspace dir %q is inside the dir %q of another repository", a.Dir, b.Dir)
+			case strings.HasPrefix(b.Dir, a.Dir+"/"):
+				return fmt.Errorf("workspace dir %q is inside the dir %q of another repository", b.Dir, a.Dir)
+			}
+		}
+	}
+	return nil
+}
+
+// ValidateSource checks one repository on its own (URL, ref, dir syntax).
+func ValidateSource(config *configv1.GitWorkspaceConfig) error {
+	// The explicit dir check first: it names the rule, protovalidate only the regex.
+	if err := ValidateDir(config.Dir); err != nil {
+		return err
 	}
 	if err := protovalidate.Validate(config); err != nil {
 		return fmt.Errorf("invalid workspace source: %w", err)
@@ -66,25 +150,92 @@ func Validate(config *configv1.GitWorkspaceConfig) error {
 	return nil
 }
 
+// ParseSource decodes the sandbox guest's --workspace-source: a JSON object (one
+// repository, the v1.1.1 form) or a JSON array of objects.
+func ParseSource(raw []byte) ([]*configv1.GitWorkspaceConfig, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var items []json.RawMessage
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return nil, fmt.Errorf("decode workspace source: %w", err)
+		}
+		if len(items) > MaxRepositories {
+			return nil, fmt.Errorf("workspace supports at most %d repositories", MaxRepositories)
+		}
+		configs := make([]*configv1.GitWorkspaceConfig, 0, len(items))
+		for _, item := range items {
+			config := &configv1.GitWorkspaceConfig{}
+			if err := protojson.Unmarshal(item, config); err != nil {
+				return nil, fmt.Errorf("decode workspace source: %w", err)
+			}
+			configs = append(configs, config)
+		}
+		return configs, nil
+	}
+	config := &configv1.GitWorkspaceConfig{}
+	if err := protojson.Unmarshal(trimmed, config); err != nil {
+		return nil, fmt.Errorf("decode workspace source: %w", err)
+	}
+	return []*configv1.GitWorkspaceConfig{config}, nil
+}
+
+// Dirs lists the workspace-relative directory of every repository ("" is the root).
+func Dirs(configs []*configv1.GitWorkspaceConfig) []string {
+	dirs := make([]string, 0, len(configs))
+	for _, config := range configs {
+		dirs = append(dirs, config.GetDir())
+	}
+	return dirs
+}
+
+// inputDigest identifies the configured sources. A single repository without
+// dir keeps the v1.1.1 digest (the hash of its encoded message), so existing
+// receipts stay valid across an upgrade.
+func inputDigest(configs []*configv1.GitWorkspaceConfig) (string, error) {
+	marshal := proto.MarshalOptions{Deterministic: true}
+	hash := sha256.New()
+	if len(configs) == 1 && configs[0].Dir == "" {
+		raw, err := marshal.Marshal(configs[0])
+		if err != nil {
+			return "", fmt.Errorf("encode workspace input: %w", err)
+		}
+		hash.Write(raw)
+		return hex.EncodeToString(hash.Sum(nil)), nil
+	}
+	for _, config := range configs {
+		raw, err := marshal.Marshal(config)
+		if err != nil {
+			return "", fmt.Errorf("encode workspace input: %w", err)
+		}
+		fmt.Fprintf(hash, "%d:", len(raw))
+		hash.Write(raw)
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
 // Initialize prepares a fresh workspace once. Completion is stored outside the
 // checkout: later edits, commits, or removal of .git never cause a new fetch.
 // The caller invokes this once during startup, before serving runtime traffic.
-func Initialize(ctx context.Context, dataDir string, config *configv1.GitWorkspaceConfig) error {
-	if config == nil {
+//
+// Every repository is cloned, in order, into a private staging tree; only after
+// ALL of them succeeded is the receipt written and the tree published as
+// /data/workspace. A failure of any repository fails the whole preparation and
+// leaves nothing published and nothing marked complete, so the caller's retry
+// starts from an empty staging tree.
+func Initialize(ctx context.Context, dataDir string, configs []*configv1.GitWorkspaceConfig) error {
+	if len(configs) == 0 {
 		return nil
 	}
-	if err := Validate(config); err != nil {
+	if err := Validate(configs); err != nil {
 		return err
 	}
 	if !filepath.IsAbs(dataDir) {
 		return fmt.Errorf("workspace data directory must be absolute")
 	}
-	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(config)
+	input, err := inputDigest(configs)
 	if err != nil {
-		return fmt.Errorf("encode workspace input: %w", err)
+		return err
 	}
-	digest := sha256.Sum256(raw)
-	input := hex.EncodeToString(digest[:])
 	state := filepath.Join(dataDir, stateDirectory)
 	if err := ensureDirectory(state); err != nil {
 		return err
@@ -96,7 +247,7 @@ func Initialize(ctx context.Context, dataDir string, config *configv1.GitWorkspa
 		return err
 	}
 	prepared := filepath.Join(state, "prepared.json")
-	ctx, cancel := context.WithTimeout(ctx, StartupTimeout)
+	ctx, cancel := context.WithTimeout(ctx, StartupBudget(len(configs)))
 	defer cancel()
 	staging := filepath.Join(state, "staging")
 	destination := Path(dataDir)
@@ -112,11 +263,11 @@ func Initialize(ctx context.Context, dataDir string, config *configv1.GitWorkspa
 		if err := os.Mkdir(staging, 0o755); err != nil {
 			return fmt.Errorf("create workspace staging: %w", err)
 		}
-		commit, err := checkout(ctx, staging, config)
+		repositories, err := checkoutAll(ctx, staging, configs)
 		if err != nil {
 			return err
 		}
-		data, err := json.Marshal(receipt{Version: 1, Input: input, Commit: commit})
+		data, err := json.Marshal(receipt{Version: 2, Input: input, Repositories: repositories})
 		if err != nil {
 			return fmt.Errorf("encode workspace receipt: %w", err)
 		}
@@ -159,17 +310,39 @@ func Initialize(ctx context.Context, dataDir string, config *configv1.GitWorkspa
 	return nil
 }
 
-func verifyPreparedCommit(ctx context.Context, directory, prepared, input string) error {
+// checkoutAll clones the repositories in order, each under its own
+// StartupTimeout, and returns what was resolved for the receipt.
+func checkoutAll(ctx context.Context, root string, configs []*configv1.GitWorkspaceConfig) ([]receiptRepository, error) {
+	repositories := make([]receiptRepository, 0, len(configs))
+	for i, config := range configs {
+		directory := filepath.Join(root, filepath.FromSlash(config.Dir))
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			return nil, fmt.Errorf("create workspace repository %d directory: %w", i, err)
+		}
+		repositoryCtx, cancel := context.WithTimeout(ctx, StartupTimeout)
+		commit, err := checkout(repositoryCtx, directory, config)
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("prepare workspace repository %d (dir %q): %w", i, config.Dir, err)
+		}
+		repositories = append(repositories, receiptRepository{URL: config.Url, Ref: config.Ref, Commit: commit, Dir: config.Dir})
+	}
+	return repositories, nil
+}
+
+func verifyPreparedCommit(ctx context.Context, root, prepared, input string) error {
 	saved, err := readReceipt(prepared, input)
 	if err != nil {
 		return err
 	}
-	head, err := git(ctx, directory, "rev-parse", "HEAD")
-	if err != nil {
-		return fmt.Errorf("verify unfinished workspace: %w", err)
-	}
-	if strings.TrimSpace(string(head)) != saved.Commit {
-		return fmt.Errorf("workspace does not match unfinished initialization")
+	for _, repository := range saved.Repositories {
+		head, err := git(ctx, filepath.Join(root, filepath.FromSlash(repository.Dir)), "rev-parse", "HEAD")
+		if err != nil {
+			return fmt.Errorf("verify unfinished workspace: %w", err)
+		}
+		if strings.TrimSpace(string(head)) != repository.Commit {
+			return fmt.Errorf("workspace does not match unfinished initialization")
+		}
 	}
 	return nil
 }
@@ -193,7 +366,7 @@ func readReceipt(path, input string) (receipt, error) {
 	if err != nil {
 		return receipt{}, fmt.Errorf("inspect workspace receipt: %w", err)
 	}
-	if !info.Mode().IsRegular() || info.Size() > 1024 {
+	if !info.Mode().IsRegular() || info.Size() > maxReceiptBytes {
 		return receipt{}, fmt.Errorf("workspace receipt must be a small regular file")
 	}
 	data, err := os.ReadFile(path)
@@ -204,8 +377,28 @@ func readReceipt(path, input string) (receipt, error) {
 	if err := json.Unmarshal(data, &value); err != nil {
 		return receipt{}, fmt.Errorf("decode workspace receipt: %w", err)
 	}
-	if value.Version != 1 || value.Input != input || !commitPattern.MatchString(value.Commit) {
-		return receipt{}, fmt.Errorf("workspace receipt conflicts with the configured source")
+	conflict := fmt.Errorf("workspace receipt conflicts with the configured source")
+	if value.Input != input {
+		return receipt{}, conflict
+	}
+	switch value.Version {
+	case 1:
+		// v1.1.1: one repository at the workspace root.
+		if !commitPattern.MatchString(value.Commit) || len(value.Repositories) != 0 {
+			return receipt{}, conflict
+		}
+		value.Repositories = []receiptRepository{{Commit: value.Commit}}
+	case 2:
+		if value.Commit != "" || len(value.Repositories) == 0 || len(value.Repositories) > MaxRepositories {
+			return receipt{}, conflict
+		}
+		for _, repository := range value.Repositories {
+			if !commitPattern.MatchString(repository.Commit) || ValidateDir(repository.Dir) != nil {
+				return receipt{}, conflict
+			}
+		}
+	default:
+		return receipt{}, conflict
 	}
 	return value, nil
 }

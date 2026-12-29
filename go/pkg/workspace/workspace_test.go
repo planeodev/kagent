@@ -25,6 +25,10 @@ import (
 	"github.com/kagent-dev/kagent/go/pkg/logging"
 )
 
+func one(config *configv1.GitWorkspaceConfig) []*configv1.GitWorkspaceConfig {
+	return []*configv1.GitWorkspaceConfig{config}
+}
+
 type repositoryFixture struct {
 	config   *configv1.GitWorkspaceConfig
 	server   *httptest.Server
@@ -79,7 +83,7 @@ func TestInitializeAndRestore(t *testing.T) {
 	fixture := repository(t, true, "sha1")
 	config, server, requests, commit := fixture.config, fixture.server, fixture.requests, fixture.commit
 	seed := t.TempDir()
-	require.NoError(t, Initialize(t.Context(), seed, config))
+	require.NoError(t, Initialize(t.Context(), seed, one(config)))
 	require.Equal(t, commit, runGit(t, Path(seed), "rev-parse", "HEAD"))
 	gitConfig, err := os.ReadFile(filepath.Join(Path(seed), ".git", "config"))
 	require.NoError(t, err)
@@ -95,15 +99,15 @@ func TestInitializeAndRestore(t *testing.T) {
 	first, second := t.TempDir(), t.TempDir()
 	require.NoError(t, os.CopyFS(first, os.DirFS(seed)))
 	require.NoError(t, os.CopyFS(second, os.DirFS(seed)))
-	require.NoError(t, Initialize(t.Context(), first, config))
-	require.NoError(t, Initialize(t.Context(), second, config))
+	require.NoError(t, Initialize(t.Context(), first, one(config)))
+	require.NoError(t, Initialize(t.Context(), second, one(config)))
 	require.NoError(t, os.WriteFile(filepath.Join(Path(first), "README.md"), []byte("edited"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(Path(first), "untracked"), []byte("private"), 0o644))
 	runGit(t, Path(first), "add", "README.md")
 	runGit(t, Path(first), "commit", "-s", "-m", "agent change")
 	newCommit := runGit(t, Path(first), "rev-parse", "HEAD")
 	require.NotEqual(t, commit, newCommit)
-	require.NoError(t, Initialize(t.Context(), first, config))
+	require.NoError(t, Initialize(t.Context(), first, one(config)))
 	require.Equal(t, newCommit, runGit(t, Path(first), "rev-parse", "HEAD"))
 	require.FileExists(t, filepath.Join(Path(first), "untracked"))
 	content, err := os.ReadFile(filepath.Join(Path(second), "README.md"))
@@ -112,10 +116,10 @@ func TestInitializeAndRestore(t *testing.T) {
 	require.Equal(t, commit, runGit(t, Path(second), "rev-parse", "HEAD"))
 
 	require.NoError(t, os.RemoveAll(filepath.Join(Path(first), ".git")))
-	require.NoError(t, Initialize(t.Context(), first, config))
+	require.NoError(t, Initialize(t.Context(), first, one(config)))
 	require.NoDirExists(t, filepath.Join(Path(first), ".git"))
 	require.NoError(t, os.RemoveAll(Path(first)))
-	require.NoError(t, Initialize(t.Context(), first, config))
+	require.NoError(t, Initialize(t.Context(), first, one(config)))
 	require.NoDirExists(t, Path(first))
 	require.Equal(t, before, requests.Load(), "restores must never access the source")
 }
@@ -131,7 +135,7 @@ func TestInitializeObjectFormats(t *testing.T) {
 				t.Run(ref, func(t *testing.T) {
 					fixture.config.Ref = ref
 					root := t.TempDir()
-					require.NoError(t, Initialize(t.Context(), root, fixture.config))
+					require.NoError(t, Initialize(t.Context(), root, one(fixture.config)))
 					require.Equal(t, fixture.commit, runGit(t, Path(root), "rev-parse", "HEAD"))
 					require.Equal(t, format, runGit(t, Path(root), "rev-parse", "--show-object-format"))
 				})
@@ -157,7 +161,7 @@ func TestInitializeFetchesOnlySelectedRef(t *testing.T) {
 				t.Run("Given a newer default branch, when preparing "+strings.ReplaceAll(ref, "/", "_")+", assert that only the requested revision is retained", func(t *testing.T) {
 					fixture.config.Ref = ref
 					root := t.TempDir()
-					require.NoError(t, Initialize(t.Context(), root, fixture.config))
+					require.NoError(t, Initialize(t.Context(), root, one(fixture.config)))
 					require.Equal(t, fixture.commit, runGit(t, Path(root), "rev-parse", "HEAD"))
 					require.Equal(t, format, runGit(t, Path(root), "rev-parse", "--show-object-format"))
 					unrelated := exec.CommandContext(t.Context(), "git", "cat-file", "-e", latest)
@@ -177,7 +181,7 @@ func TestInitializeLogsGitFailure(t *testing.T) {
 	logger, err := logging.New(&logs, "info")
 	require.NoError(t, err)
 	root := t.TempDir()
-	err = Initialize(logging.IntoContext(t.Context(), logger), root, fixture.config)
+	err = Initialize(logging.IntoContext(t.Context(), logger), root, one(fixture.config))
 	require.ErrorContains(t, err, "exit status 128")
 	require.NotContains(t, err.Error(), "missing-ref", "runtime diagnostics must not enter public status")
 	var record struct {
@@ -197,7 +201,7 @@ func TestInitializeUnadvertisedCommit(t *testing.T) {
 			runGit(t, bare, "update-ref", "-d", "refs/heads/main")
 			fixture.config.Ref = fixture.commit
 			root := t.TempDir()
-			require.NoError(t, Initialize(t.Context(), root, fixture.config))
+			require.NoError(t, Initialize(t.Context(), root, one(fixture.config)))
 			require.Equal(t, fixture.commit, runGit(t, Path(root), "rev-parse", "HEAD"))
 		})
 	}
@@ -232,7 +236,7 @@ func TestGitLogsBoundedSanitizedDiagnostics(t *testing.T) {
 func TestMovingBranchIsResolvedOnlyDuringPreparation(t *testing.T) {
 	fixture := repository(t, false, "sha1")
 	seed := t.TempDir()
-	require.NoError(t, Initialize(t.Context(), seed, fixture.config))
+	require.NoError(t, Initialize(t.Context(), seed, one(fixture.config)))
 	work := filepath.Join(fixture.root, "work")
 	require.NoError(t, os.WriteFile(filepath.Join(work, "README.md"), []byte("next revision"), 0o644))
 	runGit(t, work, "add", ".")
@@ -242,14 +246,14 @@ func TestMovingBranchIsResolvedOnlyDuringPreparation(t *testing.T) {
 	before := fixture.requests.Load()
 	restored := t.TempDir()
 	require.NoError(t, os.CopyFS(restored, os.DirFS(seed)))
-	require.NoError(t, Initialize(t.Context(), restored, fixture.config))
+	require.NoError(t, Initialize(t.Context(), restored, one(fixture.config)))
 	require.Equal(t, fixture.commit, runGit(t, Path(restored), "rev-parse", "HEAD"))
 	require.Equal(t, before, fixture.requests.Load())
 	fresh := t.TempDir()
-	require.NoError(t, Initialize(t.Context(), fresh, fixture.config))
+	require.NoError(t, Initialize(t.Context(), fresh, one(fixture.config)))
 	require.Equal(t, next, runGit(t, Path(fresh), "rev-parse", "HEAD"))
 	pinned := t.TempDir()
-	require.NoError(t, Initialize(t.Context(), pinned, &configv1.GitWorkspaceConfig{Url: fixture.config.Url, Ref: fixture.commit}))
+	require.NoError(t, Initialize(t.Context(), pinned, one(&configv1.GitWorkspaceConfig{Url: fixture.config.Url, Ref: fixture.commit})))
 	require.Equal(t, fixture.commit, runGit(t, Path(pinned), "rev-parse", "HEAD"), "a full SHA remains reproducible after the branch moves")
 }
 
@@ -259,14 +263,14 @@ func TestInitializeRecoversPublication(t *testing.T) {
 			fixture := repository(t, false, "sha1")
 			config, server, commit := fixture.config, fixture.server, fixture.commit
 			root := t.TempDir()
-			require.NoError(t, Initialize(t.Context(), root, config))
+			require.NoError(t, Initialize(t.Context(), root, one(config)))
 			server.Close()
 			state := filepath.Join(root, stateDirectory)
 			require.NoError(t, os.Rename(filepath.Join(state, "complete.json"), filepath.Join(state, "prepared.json")))
 			if phase == "staged" {
 				require.NoError(t, os.Rename(Path(root), filepath.Join(state, "staging")))
 			}
-			require.NoError(t, Initialize(t.Context(), root, config))
+			require.NoError(t, Initialize(t.Context(), root, one(config)))
 			require.Equal(t, commit, runGit(t, Path(root), "rev-parse", "HEAD"))
 			require.FileExists(t, filepath.Join(state, "complete.json"))
 		})
@@ -295,7 +299,7 @@ func TestInitializeFailuresPreserveFiles(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
 			test.setup(t, root)
-			require.ErrorContains(t, Initialize(t.Context(), root, config), test.want)
+			require.ErrorContains(t, Initialize(t.Context(), root, one(config)), test.want)
 			if test.name == "nonempty" {
 				require.FileExists(t, filepath.Join(Path(root), "keep"))
 			}
@@ -303,22 +307,22 @@ func TestInitializeFailuresPreserveFiles(t *testing.T) {
 	}
 	root := t.TempDir()
 	config.Ref = "missing-branch"
-	require.Error(t, Initialize(t.Context(), root, config))
+	require.Error(t, Initialize(t.Context(), root, one(config)))
 	require.NoFileExists(t, filepath.Join(root, stateDirectory, "complete.json"))
 	config.Ref = "main"
-	require.NoError(t, Initialize(t.Context(), root, config), "partial fetch must be retryable")
+	require.NoError(t, Initialize(t.Context(), root, one(config)), "partial fetch must be retryable")
 }
 
 func TestInitializeRejectsCorruptPreparedCheckout(t *testing.T) {
 	fixture := repository(t, false, "sha1")
 	root := t.TempDir()
-	require.NoError(t, Initialize(t.Context(), root, fixture.config))
+	require.NoError(t, Initialize(t.Context(), root, one(fixture.config)))
 	state := filepath.Join(root, stateDirectory)
 	require.NoError(t, os.Rename(filepath.Join(state, "complete.json"), filepath.Join(state, "prepared.json")))
 	staging := filepath.Join(state, "staging")
 	require.NoError(t, os.Rename(Path(root), staging))
 	runGit(t, staging, "commit", "-s", "--allow-empty", "-m", "unexpected change")
-	require.ErrorContains(t, Initialize(t.Context(), root, fixture.config), "does not match unfinished initialization")
+	require.ErrorContains(t, Initialize(t.Context(), root, one(fixture.config)), "does not match unfinished initialization")
 	require.NoDirExists(t, Path(root))
 	require.DirExists(t, staging)
 }
@@ -356,7 +360,7 @@ func TestValidate(t *testing.T) {
 		{"https://github.com/repo", "main:other", false},
 	} {
 		t.Run(test.url+"/"+test.ref, func(t *testing.T) {
-			err := Validate(&configv1.GitWorkspaceConfig{Url: test.url, Ref: test.ref})
+			err := Validate(one(&configv1.GitWorkspaceConfig{Url: test.url, Ref: test.ref}))
 			if test.valid {
 				require.NoError(t, err)
 			} else {
@@ -375,7 +379,7 @@ func TestGitUsesOnlyManagedConfiguration(t *testing.T) {
 	t.Setenv("GIT_CONFIG_VALUE_0", fixture.server.URL)
 	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "unrelated.git"))
 	root := t.TempDir()
-	require.NoError(t, Initialize(t.Context(), root, fixture.config))
+	require.NoError(t, Initialize(t.Context(), root, one(fixture.config)))
 	content, err := os.ReadFile(filepath.Join(Path(root), "README.md"))
 	require.NoError(t, err)
 	require.Equal(t, "initial repository instructions\n", string(content))
@@ -392,7 +396,7 @@ func TestGitRejectsRedirects(t *testing.T) {
 	// httptest uses the same test certificate; trust remains fully verified.
 	fixture.config.Url = redirect.URL + "/repo.git"
 	root := t.TempDir()
-	require.Error(t, Initialize(t.Context(), root, fixture.config))
+	require.Error(t, Initialize(t.Context(), root, one(fixture.config)))
 	require.Equal(t, destinationRequests, fixture.requests.Load(), "Git must not follow the redirect")
 	require.NoFileExists(t, filepath.Join(root, stateDirectory, "complete.json"))
 }
@@ -400,7 +404,7 @@ func TestGitRejectsRedirects(t *testing.T) {
 func TestMissingGitDoesNotPublishWorkspace(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	root := t.TempDir()
-	err := Initialize(t.Context(), root, &configv1.GitWorkspaceConfig{Url: "https://git.example/repo", Ref: "main"})
+	err := Initialize(t.Context(), root, one(&configv1.GitWorkspaceConfig{Url: "https://git.example/repo", Ref: "main"}))
 	require.ErrorContains(t, err, "executable file not found")
 	require.NoFileExists(t, filepath.Join(root, stateDirectory, "complete.json"))
 	require.NoDirExists(t, Path(root))

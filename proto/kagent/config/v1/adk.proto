@@ -14,7 +14,10 @@ option go_package = "github.com/kagent-dev/kagent/go/api/gen/kagent/config/v1;co
 message ADKConfig {
   ADKRuntimeConfig runtime = 1;
   ADKAgentConfig agent = 2;
-  GitWorkspaceConfig workspace = 3;
+  // workspace lists the repositories prepared under /data/workspace. One entry
+  // without dir is checked out at the workspace root (the v1.1.1 layout, wire
+  // compatible); several entries each carry a dir.
+  repeated GitWorkspaceConfig workspace = 3 [(buf.validate.field).repeated.max_items = 8];
 }
 
 // ADKAgentConfig defines an agent and its subagents within one runtime.
@@ -461,7 +464,7 @@ message ADKRuntimeConfig {
   BuiltinToolsConfig builtin_tools = 11;
 }
 
-// GitWorkspaceConfig initializes a private repository before golden readiness.
+// GitWorkspaceConfig initializes one repository before golden readiness.
 // It contains no credentials. Authorization is an inert header replaced by the
 // golden actor's egress gateway. Restored instances reuse the saved checkout.
 message GitWorkspaceConfig {
@@ -476,4 +479,12 @@ message GitWorkspaceConfig {
     pattern: "^[A-Za-z0-9][A-Za-z0-9._/-]*$"
   }];
   bool authorization = 3;
+  // dir is the clean relative path under /data/workspace that receives this
+  // repository. Empty means the workspace root and is only valid for a single
+  // repository. Uniqueness and non-overlap across entries are checked by the
+  // workspace package (they span messages).
+  string dir = 4 [(buf.validate.field).string = {
+    max_len: 256
+    pattern: "^$|^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$"
+  }];
 }

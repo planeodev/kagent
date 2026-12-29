@@ -4,6 +4,7 @@
 package v1alpha3
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,6 +14,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+func manyRepositories(n int) []any {
+	var items []any
+	for i := range n {
+		items = append(items, map[string]any{"url": "https://github.com/org/repo.git", "ref": "main", "dir": "r" + strconv.Itoa(i)})
+	}
+	return items
+}
 
 func testWorkspaceValidation(t *testing.T, cl ctrlclient.Client, namespace string) {
 	t.Helper()
@@ -35,7 +44,16 @@ func testWorkspaceValidation(t *testing.T, cl ctrlclient.Client, namespace strin
 			{"omitted", nil, ""},
 			{"empty", map[string]any{}, ""},
 			{"empty-list", map[string]any{"repositories": []any{}}, ""},
-			{"two-repositories", repositories(publicRepo, map[string]any{"url": "https://github.com/org/other.git", "ref": "main"}), "spec.workspace.repositories: Too many"},
+			{"two-repositories-without-dir", repositories(publicRepo, map[string]any{"url": "https://github.com/org/other.git", "ref": "main"}), "dir is required on every repository"},
+			{"one-repository-with-dir", repositories(map[string]any{"url": "https://github.com/org/repo.git", "ref": "main", "dir": "services/api"}), ""},
+			{"two-repositories-with-dirs", repositories(map[string]any{"url": "https://github.com/org/repo.git", "ref": "main", "dir": "api"}, map[string]any{"url": "https://github.com/org/other.git", "ref": "main", "dir": "web"}), ""},
+			{"same-url-different-dirs", repositories(map[string]any{"url": "https://github.com/org/repo.git", "ref": "main", "dir": "a"}, map[string]any{"url": "https://github.com/org/repo.git", "ref": "v1", "dir": "b"}), ""},
+			{"duplicate-dir", repositories(map[string]any{"url": "https://github.com/org/repo.git", "ref": "main", "dir": "a"}, map[string]any{"url": "https://github.com/org/other.git", "ref": "main", "dir": "a"}), "repository dirs must be unique"},
+			{"nested-dir", repositories(map[string]any{"url": "https://github.com/org/repo.git", "ref": "main", "dir": "a"}, map[string]any{"url": "https://github.com/org/other.git", "ref": "main", "dir": "a/b"}), "must not be inside another repository's dir"},
+			{"absolute-dir", repositories(map[string]any{"url": "https://github.com/org/repo.git", "ref": "main", "dir": "/etc"}), "spec.workspace.repositories[0].dir"},
+			{"parent-dir", repositories(map[string]any{"url": "https://github.com/org/repo.git", "ref": "main", "dir": "../x"}), "spec.workspace.repositories[0].dir"},
+			{"trailing-slash-dir", repositories(map[string]any{"url": "https://github.com/org/repo.git", "ref": "main", "dir": "a/"}), "spec.workspace.repositories[0].dir"},
+			{"too-many-repositories", repositories(manyRepositories(9)...), "spec.workspace.repositories: Too many"},
 			{"one-repository", repositories(map[string]any{"url": "https://github.com/org/repo.git", "ref": "main", "credentialRef": map[string]any{"name": "git-auth", "key": "authorization"}}), ""},
 			{"credential-provider", repositories(map[string]any{"url": "https://github.com/org/repo.git", "ref": "main", "credentialProvider": map[string]any{"name": "github-app.example.com", "path": "my-org/token"}}), ""},
 			{"credential-provider-and-secret", repositories(map[string]any{"url": "https://github.com/org/repo.git", "ref": "main", "credentialProvider": map[string]any{"name": "github-app.example.com", "path": "my-org/token"}, "credentialRef": map[string]any{"name": "git-auth", "key": "authorization"}}), "at most one of the fields"},

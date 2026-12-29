@@ -32,6 +32,12 @@ partly present upstream (the evidence is in the PR that created this line).
 | 3 | `planeo-v1.1.1.3` | F3 | Private Git skill sources via egress-gateway credentials (upstream PR 3099) | same | same | Upstream PR https://github.com/kagent-dev/kagent/pull/3099 **closed** by the stale bot; v1.1.x adds `credentialRef` / `credentialProvider` only for `spec.workspace.repositories` (https://github.com/kagent-dev/kagent/pull/3345, https://github.com/kagent-dev/kagent/pull/3967), not for skill `git` sources. Partly present; kept |
 | 4 | `planeo-v1.1.1.4` | D1 | Claude harness `delegate` tool: `list_peers` / `ask_agent` over A2A to declared peers | same | same | Planeo-only (builds on F1) |
 | 5 | `planeo-v1.1.1.5` | D2 | `delegate` sends the `Authorization` placeholder so Substrate stamps the Actor JWT | same | same | Planeo-only (fix of D1) |
+| 6 | `planeo-v1.1.1.6` | F4 | Multi-repository workspaces: `spec.workspace.repositories` takes up to 8 entries, each with a `dir` below `/data/workspace` (one repository without `dir` is unchanged); overlap-safe validation, per-repository checkout budget, receipt v2 listing every repository | this PR (feat/workspace-multi-repo) | (filled by the owner when tagging) | Absent upstream: v1.1.1 has `MaxItems=1` on `Repositories` and a `len>1` check in `translator/workspace.go`; no upstream issue or PR found. Design: https://github.com/planeodev/planeo-infra/pull/928. Draft upstream issue kept in the PR description, not posted. Kept |
+
+Note on F4 images: the fork builds only the controller, golang-adk and claude-harness images. The managed **sandbox guest**
+(`go/sandbox/guest`, upstream image `ghcr.io/kagent-dev/kagent/sandbox-guest:1.1.1`) and the Codex harness are not built by
+the fork, so a SandboxTemplate with several repositories (or a `dir`) needs a fork-built guest image
+(`config.sandboxes.guestImage`); a single repository without `dir` still compiles to the v1.1.1 argument and works with the stock guest.
 
 Conflicts met when porting from `planeo/v1.0.2` (all resolved as a union, no behaviour dropped): `go/adk/cmd/main.go`
 (v1.1.1's `startupCtx` + our `ensureSkills` return), `go/api/v1alpha3/agenttemplate_types.go` and

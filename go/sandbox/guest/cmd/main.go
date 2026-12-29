@@ -16,9 +16,7 @@ import (
 	"time"
 
 	"github.com/agent-substrate/env/guest"
-	"google.golang.org/protobuf/encoding/protojson"
 
-	configv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/config/v1"
 	"github.com/kagent-dev/kagent/go/pkg/logging"
 	"github.com/kagent-dev/kagent/go/pkg/workspace"
 )
@@ -40,8 +38,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(logging.IntoContext(context.Background(), logger), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *source != "" {
-		var compiled configv1.GitWorkspaceConfig
-		if err := protojson.Unmarshal([]byte(*source), &compiled); err != nil {
+		compiled, err := workspace.ParseSource([]byte(*source))
+		if err != nil {
 			logger.ErrorContext(ctx, "invalid workspace source", "error", err)
 			os.Exit(1)
 		}
@@ -49,7 +47,7 @@ func main() {
 			logger.ErrorContext(ctx, "repository workspace must be /data/workspace")
 			os.Exit(1)
 		}
-		if err := workspace.Initialize(ctx, "/data", &compiled); err != nil {
+		if err := workspace.Initialize(ctx, "/data", compiled); err != nil {
 			logger.ErrorContext(ctx, "failed to initialize workspace", "error", err)
 			os.Exit(1)
 		}
