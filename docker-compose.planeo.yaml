@@ -45,3 +45,14 @@ services:
       dockerfile: harness/claude/Dockerfile
       args:
         VERSION: v1.1.1
+  # The standalone SANDBOX GUEST — needed while the fork carries the multi-repo workspace (planeodev/kagent#47: the
+  # guest's `--workspace-source` accepts a JSON array). One static binary mounted into every SandboxTemplate's tools
+  # image via `config.sandboxes.guestImage` (an `image@sha256:` reference). Same recipe as upstream's
+  # `build-sandbox-guest`: go/sandbox/guest/Dockerfile with context ./go.
+  sandbox-guest:
+    image: ghcr.io/planeodev/kagent/sandbox-guest
+    build:
+      context: ./go
+      dockerfile: sandbox/guest/Dockerfile
+      args:
+        VERSION: v1.1.1

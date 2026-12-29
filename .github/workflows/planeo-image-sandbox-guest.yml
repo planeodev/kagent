@@ -1,0 +1,59 @@
+# 🍴 PLANEO FORK ONLY — the kagent SANDBOX GUEST image of our integration branches (`planeo/main`, `planeo/v<kagent version>`).
+# Needed while the fork carries the multi-repo workspace (https://github.com/planeodev/kagent/pull/47: `--workspace-source`
+# takes a JSON array, one `dir` per repository); the stock guest cannot parse it. ONE image serves every harness: the
+# controller mounts `config.sandboxes.guestImage` as an image volume and starts the binary in each SandboxTemplate's tools
+# image. A THIN caller of the Vionix reusable ohanalabs-ai/github-platform docker-multiarch-cicd.yaml: the `sandbox-guest`
+# service of docker-compose.planeo.yaml, multi-arch → ghcr.io/planeodev/kagent/sandbox-guest:<branch slug>-<sha7> on push
+# (PRs: …/sandbox-guest/pr/<n>:<sha7>). Pin it by that tag + its index digest (planeo-infra CLAUDE.md §9; `guestImage`
+# requires an `image@sha256:` reference). Retire it when a kagent release ships the multi-repo workspace.
+name: 🍴 planeo-image-sandbox-guest
+run-name: "🍴 sandbox-guest (planeo fork) — ${{ github.event_name == 'pull_request' && format('PR {0}', github.event.pull_request.number) || github.ref_name }}"
+
+on:
+  pull_request:
+    branches: [planeo/main, 'planeo/v*']
+    types: [opened, synchronize, reopened, closed]
+    paths:
+      - go/**
+      - docker-compose.planeo.yaml
+      - .github/workflows/planeo-image-sandbox-guest.yml
+  push:
+    branches: [planeo/main, 'planeo/v*']
+    paths:
+      - go/**
+      - docker-compose.planeo.yaml
+      - .github/workflows/planeo-image-sandbox-guest.yml
+  workflow_dispatch:
+
+concurrency:
+  # One group per EVENT; a push (release) build is never cancelled, and a merged PR's `closed` run never cancels it
+  # (same rule as planeo-image-controller.yml, fork PR 14).
+  group: planeo-image-sandbox-guest-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
+
+jobs:
+  build:
+    name: 🐳 build
+    # Publish on push only: the reusable also builds a MERGED PR's `closed` run (ref-build) and pushes the same
+    # <base>-<sha7> tag as the push run of the merge commit — two concurrent pushes of one tag (kagent PR 21, 2026-11-12).
+    # An UNMERGED close still runs the reusable's pr-delete cleanup.
+    if: ${{ github.event.action != 'closed' || github.event.pull_request.merged != true }}
+    uses: ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml@main
+    permissions:
+      contents: write # the reusable's release/tag steps
+      packages: write # push to ghcr.io
+      id-token: write # OIDC (build identity)
+      attestations: write # GitHub attestations (this fork is public)
+      artifact-metadata: write # SBOM metadata
+      pull-requests: write # PR comment with the image ref
+    with:
+      registry: ghcr.io
+      platforms: linux/amd64,linux/arm64
+      docker-compose-file-name: docker-compose.planeo.yaml
+      # The reusable OVERRIDES the compose service's context with this input: go/ — the Dockerfile path
+      # (harness/claude/Dockerfile) is relative to it, exactly as upstream's build uses it.
+      docker-compose-context: go
+      docker-compose-target-service: sandbox-guest
+      image-name-suffix: sandbox-guest
+      github-job-timeout-minutes: 45
+    secrets: inherit
