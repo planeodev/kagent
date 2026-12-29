@@ -510,5 +510,5 @@ replace sigs.k8s.io/controller-runtime => sigs.k8s.io/controller-runtime v0.25.1
 replace sigs.k8s.io/structured-merge-diff/v6 => ./third_party/structured-merge-diff-v6
 
 // Planeo carry F5: adk-go v2.9.0 drops gen_ai.input/output.messages past a hard 60 KiB cap; the fork trims them instead.
-// Fork: https://github.com/ohanalabs-ai/adk-go (branch planeo/v2.9.0, tag v2.9.0-planeo.1). Drop once upstream adopts it.
-replace google.golang.org/adk/v2 v2.9.0 => github.com/ohanalabs-ai/adk-go/v2 v2.9.0-planeo.1
+// Fork: https://github.com/planeodev/adk-go (branch planeo/v2.9.0, tag v2.9.0-planeo.1). Drop once upstream adopts it.
+replace google.golang.org/adk/v2 v2.9.0 => github.com/planeodev/adk-go/v2 v2.9.0-planeo.1
