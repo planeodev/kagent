@@ -91,6 +91,9 @@ type Revision struct {
 	// GoldenAccess grants repository access only during preparation. It is
 	// immutable and never contributes to an instance's live egress policy.
 	GoldenAccess *egress.Access
+	// WorkspaceRepositories is how many repositories golden preparation clones;
+	// it sizes the wakeup probe. It derives from ConfigJSON and is not hashed.
+	WorkspaceRepositories int
 }
 
 // Equals compares the Agent Card's contents without inspecting protobuf caches.

@@ -16,46 +16,60 @@ import (
 	"github.com/kagent-dev/kagent/go/pkg/workspace"
 )
 
-// CompileWorkspace resolves the selected source and its preparation-only access.
-// Secret values never enter the compiled inputs.
-func CompileWorkspace(ctx krt.HandlerContext, secrets krt.Collection[*corev1.Secret], namespace string, selected *v1alpha3.WorkspaceSpec) (*configv1.GitWorkspaceConfig, egress.Access, error) {
+// CompileWorkspace resolves the selected sources and their preparation-only
+// access. Secret values never enter the compiled inputs. One repository without
+// a dir compiles exactly as in v1.1.1; several repositories each carry a dir.
+// Egress stays per host: the origins of all repositories are allowed together,
+// and two repositories on one host must use the same credential.
+func CompileWorkspace(ctx krt.HandlerContext, secrets krt.Collection[*corev1.Secret], namespace string, selected *v1alpha3.WorkspaceSpec) ([]*configv1.GitWorkspaceConfig, egress.Access, error) {
 	if selected == nil || len(selected.Repositories) == 0 {
 		return nil, egress.Access{}, nil
 	}
-	if len(selected.Repositories) > 1 {
-		return nil, egress.Access{}, NewValidationError("workspace.repositories supports at most one repository")
+	if len(selected.Repositories) > workspace.MaxRepositories {
+		return nil, egress.Access{}, NewValidationError("workspace.repositories supports at most %d repositories", workspace.MaxRepositories)
 	}
-	source := selected.Repositories[0]
-	config := &configv1.GitWorkspaceConfig{Url: source.URL, Ref: source.Ref, Authorization: source.CredentialRef != nil || source.CredentialProvider != nil}
-	if source.CredentialRef != nil && source.CredentialProvider != nil {
-		return nil, egress.Access{}, NewValidationError("workspace allows at most one of credentialRef and credentialProvider")
+	configs := make([]*configv1.GitWorkspaceConfig, 0, len(selected.Repositories))
+	var origins []string
+	var credentials []egress.Credential
+	for i, source := range selected.Repositories {
+		if source.CredentialRef != nil && source.CredentialProvider != nil {
+			return nil, egress.Access{}, NewValidationError("workspace.repositories[%d] allows at most one of credentialRef and credentialProvider", i)
+		}
+		config := &configv1.GitWorkspaceConfig{Url: source.URL, Ref: source.Ref, Dir: source.Dir, Authorization: source.CredentialRef != nil || source.CredentialProvider != nil}
+		if err := workspace.ValidateSource(config); err != nil {
+			return nil, egress.Access{}, NewValidationError("invalid workspace.repositories[%d]: %v", i, err)
+		}
+		configs = append(configs, config)
+		u, err := url.Parse(config.Url)
+		if err != nil {
+			return nil, egress.Access{}, NewValidationError("invalid workspace.repositories[%d]: %v", i, err)
+		}
+		origin := egress.Origin(u)
+		origins = append(origins, origin)
+		if ref := source.CredentialRef; ref != nil {
+			if ref.Name == "" || ref.Key == "" || (ref.Optional != nil && *ref.Optional) {
+				return nil, egress.Access{}, NewValidationError("workspace.repositories[%d] credentialRef requires a Secret name and key and cannot be optional", i)
+			}
+			secret := krt.FetchOne(ctx, secrets, krt.FilterKey(namespace+"/"+ref.Name))
+			if secret == nil || len((*secret).Data[ref.Key]) == 0 {
+				return nil, egress.Access{}, fmt.Errorf("workspace credential Secret %s/%s key %q is missing or empty", namespace, ref.Name, ref.Key)
+			}
+			credentials = append(credentials, egress.Credential{Origin: origin, Header: "authorization", URI: secretURI(namespace, ref.Name, ref.Key)})
+		}
+		if provider := source.CredentialProvider; provider != nil {
+			uri, err := egress.ProviderCredentialURI(provider.Name, namespace, provider.Path)
+			if err != nil {
+				return nil, egress.Access{}, NewValidationError("invalid workspace.repositories[%d] credentialProvider: %v", i, err)
+			}
+			credentials = append(credentials, egress.Credential{Origin: origin, Header: "authorization", URI: uri})
+		}
 	}
-	if err := workspace.Validate(config); err != nil {
+	if err := workspace.Validate(configs); err != nil {
 		return nil, egress.Access{}, NewValidationError("invalid workspace: %v", err)
 	}
-	u, _ := url.Parse(config.Url) // validated above
-	origin := egress.Origin(u)
-	var credentials []egress.Credential
-	if ref := source.CredentialRef; ref != nil {
-		if ref.Name == "" || ref.Key == "" || (ref.Optional != nil && *ref.Optional) {
-			return nil, egress.Access{}, NewValidationError("workspace credentialRef requires a Secret name and key and cannot be optional")
-		}
-		secret := krt.FetchOne(ctx, secrets, krt.FilterKey(namespace+"/"+ref.Name))
-		if secret == nil || len((*secret).Data[ref.Key]) == 0 {
-			return nil, egress.Access{}, fmt.Errorf("workspace credential Secret %s/%s key %q is missing or empty", namespace, ref.Name, ref.Key)
-		}
-		credentials = []egress.Credential{{Origin: origin, Header: "authorization", URI: secretURI(namespace, ref.Name, ref.Key)}}
-	}
-	if provider := source.CredentialProvider; provider != nil {
-		uri, err := egress.ProviderCredentialURI(provider.Name, namespace, provider.Path)
-		if err != nil {
-			return nil, egress.Access{}, NewValidationError("invalid workspace credentialProvider: %v", err)
-		}
-		credentials = []egress.Credential{{Origin: origin, Header: "authorization", URI: uri}}
-	}
-	access, err := egress.CanonicalAccess([]string{origin}, credentials, nil)
+	access, err := egress.CanonicalAccess(origins, credentials, nil)
 	if err != nil {
-		return nil, egress.Access{}, NewValidationError("invalid workspace access: %v", err)
+		return nil, egress.Access{}, NewValidationError("invalid workspace access (repositories on one host must use the same credential): %v", err)
 	}
-	return config, access, nil
+	return configs, access, nil
 }

@@ -75,19 +75,19 @@ func OwnsEnvironment(name string) bool {
 }
 
 type Config struct {
-	Workspace             *configv1.GitWorkspaceConfig `json:"workspace,omitempty"`
-	MaxContentLength      *int64                       `json:"max_content_length,omitempty"`
-	ControlPlaneURL       string                       `json:"control_plane_url"`
-	LogLevel              string                       `json:"log_level,omitempty"`
-	Version               int                          `json:"version"`
-	ClaudeExecutable      string                       `json:"claude_executable"`
-	ExpectedClaudeVersion string                       `json:"expected_claude_version"`
-	StrictVersion         bool                         `json:"strict_version"`
-	Model                 string                       `json:"model,omitempty"`
-	AppendSystemPrompt    string                       `json:"append_system_prompt,omitempty"`
-	Agents                map[string]Agent             `json:"agents,omitempty"`
-	SkillResources        *agentplugin.Resources       `json:"skill_resources,omitempty"`
-	MCPServers            map[string]MCPServer         `json:"mcp_servers,omitempty"`
+	Workspace             []*configv1.GitWorkspaceConfig `json:"workspace,omitempty"`
+	MaxContentLength      *int64                         `json:"max_content_length,omitempty"`
+	ControlPlaneURL       string                         `json:"control_plane_url"`
+	LogLevel              string                         `json:"log_level,omitempty"`
+	Version               int                            `json:"version"`
+	ClaudeExecutable      string                         `json:"claude_executable"`
+	ExpectedClaudeVersion string                         `json:"expected_claude_version"`
+	StrictVersion         bool                           `json:"strict_version"`
+	Model                 string                         `json:"model,omitempty"`
+	AppendSystemPrompt    string                         `json:"append_system_prompt,omitempty"`
+	Agents                map[string]Agent               `json:"agents,omitempty"`
+	SkillResources        *agentplugin.Resources         `json:"skill_resources,omitempty"`
+	MCPServers            map[string]MCPServer           `json:"mcp_servers,omitempty"`
 	// Namespace is the Agent's namespace; peers are always addressed inside it.
 	Namespace string `json:"namespace,omitempty"`
 	// Peers are the same-namespace Agents this agent may call over A2A through the

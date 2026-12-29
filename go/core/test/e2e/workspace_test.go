@@ -271,3 +271,38 @@ func TestSandboxWorkspaceSource(t *testing.T) {
 	require.Equal(t, "private", string(f.read(t, first.Id, "workspace-untracked")))
 	require.NotEqual(t, "edited", string(f.read(t, second.Id, "README.md")))
 }
+
+// TestSandboxWorkspaceMultipleRepositories prepares two repositories, each in
+// its own dir below /data/workspace, and checks that a new Sandbox sees both at
+// the pinned commit. It has not been run in CI yet: it needs the same live
+// cluster and GitHub access as TestSandboxWorkspaceSource.
+func TestSandboxWorkspaceMultipleRepositories(t *testing.T) {
+	t.Parallel()
+	f := newSandboxFixture(t)
+	ctx, cancel := context.WithTimeout(metadata.AppendToOutgoingContext(t.Context(), "x-user-id", "e2e"), 15*time.Minute)
+	defer cancel()
+	f.ctx = ctx
+	kube := e2efixture.KubeClient(t)
+	template := &v1alpha3.SandboxTemplate{}
+	key := ctrlclient.ObjectKey{Namespace: f.template.Namespace, Name: f.template.Name}
+	require.NoError(t, kube.Get(f.ctx, key, template))
+	secret := createWorkspaceCredential(t, kube, template.Namespace, anonymousWorkspaceAuthorization)
+	before := template.DeepCopy()
+	// One host, one credential: both repositories reuse the same Secret.
+	repository := func(dir string) v1alpha3.GitWorkspaceSource {
+		return v1alpha3.GitWorkspaceSource{
+			URL: "https://github.com/kagent-dev/kagent.git", Ref: workspaceFixtureCommit, Dir: dir,
+			CredentialRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: secret.Name}, Key: "authorization"},
+		}
+	}
+	template.Spec.Workspace = &v1alpha3.WorkspaceSpec{Repositories: []v1alpha3.GitWorkspaceSource{repository("first/kagent"), repository("second")}}
+	require.NoError(t, kube.Patch(f.ctx, template, ctrlclient.MergeFrom(before)))
+	require.Eventually(t, func() bool {
+		require.NoError(t, kube.Get(f.ctx, key, template))
+		return template.Status.ObservedGeneration == template.Generation && meta.IsStatusConditionTrue(template.Status.Conditions, "Ready")
+	}, 8*time.Minute, time.Second, "preparing two repositories must become ready")
+	instance := f.create(t, 10*time.Minute)
+	for _, dir := range []string{"first/kagent", "second"} {
+		require.Equal(t, workspaceFixtureCommit+"\n", string(f.read(t, instance.Id, dir+"/.git/HEAD")))
+	}
+}

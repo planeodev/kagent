@@ -1,7 +1,7 @@
 # Prepared repository workspaces
 
-`Agent` and `SandboxTemplate` can select an initial Git
-repository. Kagent checks it out into `/data/workspace` during golden preparation,
+`Agent` and `SandboxTemplate` can select an initial set of Git
+repositories. Kagent checks them out under `/data/workspace` during golden preparation,
 before runtime readiness. Substrate captures the checkout in its VOLUMES snapshot;
 new instances receive independent writable copies before their first turn or
 guest operation. Repository setup is independent of the agent's prompt.
@@ -26,9 +26,64 @@ spec:
         credentialRef: {name: github-git, key: authorization}
 ```
 
-The same `spec.workspace.repositories` list applies to SandboxTemplates. It
-currently accepts at most one repository, which becomes the working directory at
-`/data/workspace`. An omitted or empty list selects an empty initial workspace.
+The same `spec.workspace.repositories` list applies to SandboxTemplates. An
+omitted or empty list selects an empty initial workspace.
+
+## One repository or several
+
+| Selection | Layout |
+|---|---|
+| one repository, no `dir` | the repository **is** `/data/workspace` (the layout of kagent v1.1.1, unchanged) |
+| one repository with `dir: services/api` | `/data/workspace/services/api`; `/data/workspace` itself is not a repository |
+| N repositories (2 to 8), each with a `dir` | `/data/workspace/<dir>` for each; `/data/workspace` is a plain directory |
+
+```yaml
+workspace:
+  repositories:
+    - url: https://github.com/org/api.git
+      ref: 0123456789abcdef0123456789abcdef01234567
+      dir: services/api
+      credentialRef: {name: github-git, key: authorization}
+    - url: https://github.com/org/web.git
+      ref: fedcba9876543210fedcba9876543210fedcba98
+      dir: services/web
+      credentialRef: {name: github-git, key: authorization}
+```
+
+The working directory of the runtime, of the Sandbox guest's processes and of
+the file API stays `/data/workspace` in every layout; with several repositories
+each repository is a subdirectory, so the agent runs `git` inside it
+(`cd services/api && git status`). Repository instruction files (`AGENTS.md`,
+`CLAUDE.md`) that the harness discovers from the working directory are found
+only for a repository checked out at the root; with `dir` they sit one level
+down and the agent reads them like any other file. Codex's rejection of a
+project `.codex/config.toml` is checked at the workspace root only.
+
+Rules, enforced twice: by the CRD schema (CEL, at admission) and by the
+compiler (so a controller never trusts an unvalidated object):
+
+* At most **8** repositories (`workspace.MaxRepositories`, one constant in
+  `go/pkg/workspace`; the CRD `maxItems` and the compiled-config protobuf repeat the literal
+  and unit tests keep them in step). Beyond eight, preparation does not fit a
+  sensible wakeup budget; ask before raising it.
+* `dir` is optional with exactly one repository and **required on every entry**
+  when there are several.
+* `dir` is a clean relative path: letters, digits, `.`, `_`, `-` per segment,
+  segments separated by one `/`, at most 256 characters. Absolute paths, `.`,
+  `..`, any segment that starts with `.` (so also `.git`), empty segments,
+  a trailing `/` and backslashes are rejected.
+* `dir` values are unique, and no `dir` equals or is a path prefix of another
+  (`a` and `a/b` conflict, `api` and `api-gateway` do not). A duplicate would
+  otherwise delete the first repository's tracked files while the second is
+  checked out. The same URL may appear twice with different `dir`.
+* The existing per-repository rules are unchanged: HTTPS only, no credentials in
+  the URL, no `ssh://`, no option-like or malformed refs, at most one of
+  `credentialRef` and `credentialProvider`.
+
+Error messages (admission and compiler): `dir is required on every repository when more than one repository is configured`,
+`repository dirs must be unique`, `a repository dir must not be inside another repository's dir`,
+`workspace.repositories supports at most 8 repositories`, and, from the compiler,
+`workspace dir "<dir>" must be a clean relative path ...`.
 
 Repository selection belongs to the concrete Agent. AgentTemplates contain reusable
 behavior and have no workspace field, including when used inline. Several Agents
@@ -54,6 +109,10 @@ Wait for the desired revision to become Ready before creating instances that
 require the updated source. A preparation failure leaves the previous successful
 revision available. Existing instances, create retries, and forks retain their
 pinned revision and saved files.
+
+Every repository in the list is pinned by its own `ref`; changing a `ref`, a
+`dir`, a `url`, a credential reference, the order, or adding or removing a
+repository changes the compiled configuration and therefore the prepared revision.
 
 Failed workspace preparations use the shared Agent/Sandbox golden retry
 controller. Failed template identity, failure time, and retry count survive
@@ -84,7 +143,15 @@ uses its managed guest's compiled startup configuration and has no Agent bundle.
 
 The shared Go runtime initializer stages a checkout on the durable filesystem and publishes
 it before readiness. A receipt in `/data/.kagent-workspace/complete.json` records
-the source fingerprint and original commit. Interrupted publication can resume;
+the source fingerprint and, for **every** repository, its `url`, `ref`,
+resolved `commit` and `dir` (receipt version 2; the version 1 receipt of kagent
+v1.1.1 is still read, so an upgrade never fetches an existing workspace again).
+Repositories are cloned one after another, in list order, into a private
+staging tree; the receipt is written and the tree published as `/data/workspace`
+only after **all** of them succeeded. A failure of any repository fails the whole
+preparation (nothing is published, nothing is marked complete) and the
+shared golden retry controller above retries the entire set from an empty
+staging tree. Interrupted publication can resume;
 unexpected nonempty files without a receipt cause initialization to fail.
 
 The receipt sits outside the checkout. Restarts preserve changed HEAD, edited and
@@ -133,7 +200,13 @@ later instance, and must authorize that identity.
 
 The immutable Agent golden policy combines source access with controller
 bootstrap access using the dedicated `kagent-bootstrap` Actor JWT audience.
-Conflicting credentials for the same origin and header are rejected. General
+Conflicting credentials for the same origin and header are rejected. Egress
+stays per host: the golden policy allows the origin of every repository, and
+**two repositories on one host (for example `github.com`) must use the same
+credential**, because the gateway replaces one `Authorization` header per
+origin. A configuration that gives two different Secrets to one host is refused
+at compile time (`repositories on one host must use the same credential`). Use
+one token that can read both repositories, or put them on different hosts. General
 runtime grants and live `egressPolicyRefs` are excluded. The source grant is
 never added to an instance's runtime policy. Grant ongoing Git access separately
 when an agent needs to fetch or push after preparation.
@@ -149,19 +222,50 @@ BYO runtimes explicitly reject configured sources.
 
 Sandbox tools images must contain Git. The managed guest is mounted as an
 executable volume, so Git in the guest image is not available to a different
-tools image. Missing Git fails preparation. Checkout has a three-minute timeout
-within a four-minute platform wakeup probe. Submodules, LFS downloads, dependency
-installation, setup scripts, SSH, and multiple repositories are not implemented.
+tools image. Missing Git fails preparation. Each repository has its own three-minute checkout
+timeout and the whole preparation is bounded by N times that
+(`workspace.StartupBudget(N)`), inside a wakeup probe of that budget plus one
+minute: four minutes for one repository (as before), seven for two, twenty-five
+for eight. Submodules, LFS downloads, dependency installation, setup scripts,
+SSH, and a clone depth other than 1 are not implemented; every repository is a
+shallow (`--depth=1`) checkout.
 
 The kagent installer enables the `GoldenEgressPolicy` and
 `PerTemplateSnapshotLocation` previews in Substrate. Substrate installs golden
 egress before resume. Ordinary Actors receive their own policies.
 
-The four-minute workspace wakeup probe includes bootstrap and harness startup
-around the three-minute checkout budget. Substrate's actor workflow deadline
+The workspace wakeup probe (four minutes for one repository, one more
+three-minute budget per additional repository) includes bootstrap and harness
+startup around the checkout budget. Substrate's actor workflow deadline
 also covers image downloads and boot time; operators need to account for those
 costs when configuring it. The current workers can still wait for the full probe
 window after an early application exit. Shared retries do not shorten that
 failure-detection interval.
 The original commit can be read from the receipt; no public resolved-commit
 status is synthesized from a mutable ref.
+
+## Upgrading from v1.1.1 (multi-repository patch)
+
+The Planeo fork `planeo/v1.1.1` carries this change (`PLANEO-CARRY.md`); it is not in upstream
+kagent v1.1.1.
+
+* **Existing single-repository workspaces behave as before**: same layout, same
+  receipt semantics, same sandbox startup argument. An existing `complete.json`
+  (version 1) is honored.
+* **Agents** (Kagent, Codex and Claude runtimes): the compiled workspace is now a list.
+  The revision identity of an Agent that already has a workspace changes once,
+  so the first reconcile after the upgrade prepares a new golden snapshot (one
+  clone) and keeps serving the previous revision until it is Ready. Sandboxes
+  with one repository and no `dir` keep their revision.
+* **Roll out controller and runtime images together.** The compiled
+  configuration is a JSON array under `workspace`; an old runtime image given a new
+  configuration fails to parse it, and an old controller that sees a CR with
+  several repositories or a `dir` rejects it (`maxItems: 1`, unknown field `dir`
+  under strict validation) and an old CRD prunes `dir`. Apply the new CRDs first,
+  then the controller, then let revisions roll.
+* **Sandboxes with several repositories need a guest image that contains this
+  patch** (`config.sandboxes.guestImage`): the guest parses `--workspace-source`
+  and the stock v1.1.1 guest only understands a single JSON object. One repository
+  without `dir` is still sent as that object and works with the stock guest.
+* Downgrading: remove `dir` and extra repositories from every `Agent` and
+  `SandboxTemplate` first.

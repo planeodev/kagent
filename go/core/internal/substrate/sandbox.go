@@ -38,7 +38,7 @@ type sandboxInputs struct {
 
 // SandboxActorTemplate compiles standalone inputs without an Agent Card or Harness.
 // The image's entrypoint is replaced by the pinned, platform-managed guest.
-func SandboxActorTemplate(template *v1alpha3.SandboxTemplate, class atev1.SandboxClass, policy SandboxPolicy, workspace *configv1.GitWorkspaceConfig, goldenAccess egress.Access) (*ateapipb.ActorTemplate, string, json.RawMessage, error) {
+func SandboxActorTemplate(template *v1alpha3.SandboxTemplate, class atev1.SandboxClass, policy SandboxPolicy, workspace []*configv1.GitWorkspaceConfig, goldenAccess egress.Access) (*ateapipb.ActorTemplate, string, json.RawMessage, error) {
 	if !image.IsDigestPinned(policy.GuestImage) || !image.IsDigestPinned(template.Spec.Workload.Image) {
 		return nil, "", nil, fmt.Errorf("sandbox workload and guest images must be pinned by sha256 digest")
 	}
@@ -97,8 +97,8 @@ func SandboxActorTemplate(template *v1alpha3.SandboxTemplate, class atev1.Sandbo
 			GoldenSnapshotConfig: &ateapipb.GoldenSnapshotConfig{Mode: ateapipb.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_ENABLED},
 		},
 	}
-	if workspace != nil {
-		config, err := protojson.Marshal(workspace)
+	if len(workspace) > 0 {
+		config, err := encodeWorkspaceSource(workspace)
 		if err != nil {
 			return nil, "", nil, fmt.Errorf("encode sandbox workspace: %w", err)
 		}
@@ -108,7 +108,7 @@ func SandboxActorTemplate(template *v1alpha3.SandboxTemplate, class atev1.Sandbo
 			return nil, "", nil, fmt.Errorf("compact sandbox workspace: %w", err)
 		}
 		result.Containers[0].Args = append(result.Containers[0].Args, "--workspace-source="+compact.String())
-		result.Containers[0].WakeupProbe.TimeoutSeconds = workspaceWakeupTimeoutSeconds
+		result.Containers[0].WakeupProbe.TimeoutSeconds = workspaceWakeupTimeoutSeconds(len(workspace))
 		result.GoldenEgressPolicy, err = goldenEgressPolicy(template.Namespace, goldenAccess)
 		if err != nil {
 			return nil, "", nil, fmt.Errorf("compile sandbox preparation policy: %w", err)
@@ -133,4 +133,23 @@ func SandboxActorTemplate(template *v1alpha3.SandboxTemplate, class atev1.Sandbo
 	revision := hex.EncodeToString(digest[:])
 	result.Metadata.Name = "sandbox-" + revision[:40]
 	return result, revision, snapshot, nil
+}
+
+// encodeWorkspaceSource renders --workspace-source. One repository without a dir
+// is the v1.1.1 JSON object byte for byte, so existing sandbox revisions keep
+// their identity; anything else is a JSON array in repository order. The guest
+// accepts both.
+func encodeWorkspaceSource(workspace []*configv1.GitWorkspaceConfig) ([]byte, error) {
+	if len(workspace) == 1 && workspace[0].GetDir() == "" {
+		return protojson.Marshal(workspace[0])
+	}
+	items := make([]json.RawMessage, 0, len(workspace))
+	for _, repository := range workspace {
+		item, err := protojson.Marshal(repository)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return json.Marshal(items)
 }
